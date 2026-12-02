@@ -2,7 +2,7 @@
 name = "relibc"
 version = "0.2.6"
 authors = ["Jeremy Soller <jackpot51@gmail.com>"]
-edition = "2021"
+edition = "2024"
 
 [lib]
 name = "relibc"
@@ -114,19 +114,11 @@ argon2 = "0.5.3"
 redox-rings = { git = "https://gitlab.redox-os.org/redox-os/redox-rings.git", default-features = false, features = ["sync"] }
 redox-buffer-pool = { git = "https://gitlab.redox-os.org/redox-os/redox-buffer-pool.git", default-features = false, features = ["redox", "spinning"]}
 
-zerocopy = { version = "0.8.55", features = ["derive"] }
-
 [dependencies.dlmalloc]
 path = "dlmalloc-rs"
 default-features = false
 features = ["c_api"]
 
-[dependencies.object]
-version = "0.36.7"
-git = "https://gitlab.redox-os.org/andypython/object"
-branch = "new"
-default-features = false
-features = ["elf", "read_core"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 sc = "0.2.7"
@@ -144,7 +136,6 @@ default = []
 trace = []
 check_against_libc_crate = ["__libc_only_for_layout_checks"]
 math_libm = []
-no_trace = ["log/release_max_level_debug"]
 # for very verbose activity beyond trace level
 trace_tls = []
 

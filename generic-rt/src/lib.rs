@@ -78,7 +78,7 @@ impl<Os, Platform> GenericTcb<Os, Platform> {
 
     pub unsafe fn current_ptr() -> Option<*mut Self> {
         let tcb_ptr = unsafe { Self::arch_read_self() };
-        if tcb_ptr.is_null() || (*tcb_ptr).tcb_len < mem::size_of::<Self>() {
+        if tcb_ptr.is_null() || unsafe { (*tcb_ptr).tcb_len } < mem::size_of::<Self>() {
             None
         } else {
             Some(tcb_ptr)
