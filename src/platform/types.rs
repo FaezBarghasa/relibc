@@ -36,7 +36,6 @@ pub type c_uint = u32;
 pub type c_float = f32;
 /// The `double` type in C.
 pub type c_double = f64;
-pub type c_longdouble = f64;
 pub type c_longlong = i64;
 /// The `unsigned long long` type in C.
 pub type c_ulonglong = u64;

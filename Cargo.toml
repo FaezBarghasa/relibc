@@ -70,6 +70,9 @@ workspace = true
 
 [workspace.dependencies]
 bitflags = "2"
+arrayvec = { version = "0.7.6", default-features = false }
+log = "0.4"
+crossbeam-queue = { version = "0.3", default-features = false, features = ["alloc"] }
 ioslice = { version = "0.6", default-features = false }
 plain = "0.2"
 redox-path = "0.4.1"
@@ -82,6 +85,9 @@ cc = "1"
 [dependencies]
 zerocopy = { version = "0.7.35", default-features = false, features = ["derive"] }
 bitflags = "2"
+arrayvec = { version = "0.7.6", default-features = false }
+log = "0.4"
+crossbeam-queue = { version = "0.3", default-features = false, features = ["alloc"] }
 cbitset = "0.2"
 posix-regex = { version = "0.1.4", features = ["no_std"] }
 macros = { path = "macros" }

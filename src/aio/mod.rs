@@ -10,8 +10,9 @@
 //! $$\text{SubmitAio}(CB) \implies \text{SubmissionRing}.\text{Push}(\text{Opcode}, f, B, O, L)$$
 //! Replaces legacy worker thread pools with $\mathcal{O}(1)$ kernel ring submissions.
 
+use alloc::collections::VecDeque;
 use core::sync::atomic::{AtomicU64, AtomicI32, Ordering};
-use crossbeam_queue::ArrayQueue;
+use spin::Mutex;
 
 /// POSIX AIO Operation Type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +36,8 @@ pub struct AiocbDescriptor {
 
 /// AIO to io_uring Bridge Queue Pair.
 pub struct PosixAioRingBridge {
-    pub submission_queue: ArrayQueue<AiocbDescriptor>,
+    pub submission_queue: Mutex<VecDeque<AiocbDescriptor>>,
+    capacity: usize,
     pub total_aio_ops: AtomicU64,
     pub next_request_id: AtomicU64,
 }
@@ -46,7 +48,8 @@ impl PosixAioRingBridge {
     /// Complexity: $\mathcal{O}(1)$
     pub fn new(capacity: usize) -> Self {
         Self {
-            submission_queue: ArrayQueue::new(capacity),
+            submission_queue: Mutex::new(VecDeque::with_capacity(capacity)),
+            capacity,
             total_aio_ops: AtomicU64::new(0),
             next_request_id: AtomicU64::new(1),
         }

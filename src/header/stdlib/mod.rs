@@ -8,7 +8,7 @@
 
 use core::{convert::TryFrom, intrinsics, iter, mem, ptr, slice};
 use rand::{
-    distributions::{Alphanumeric, Distribution, Uniform},
+    distr::{Alphanumeric, Distribution, Uniform},
     Rng, SeedableRng,
 };
 use rand_jitter::JitterRng;
@@ -117,7 +117,14 @@ pub unsafe extern "C" fn a64l(s: *const c_char) -> c_long {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn abort() -> ! {
     log::error!("Abort");
-    intrinsics::abort();
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("ud2", options(noreturn));
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    loop {
+        core::hint::spin_loop();
+    }
 }
 
 #[cfg(not(target_pointer_width = "64"))]
@@ -203,12 +210,15 @@ fn dec_num_from_ascii<T: From<u8> + core::ops::Mul<Output = T> + core::ops::Sub<
         _ => false,
     };
 
-        if neg_sign {
-            n
-        } else {
-            -n
-        }
-    }};
+    let mut n = T::from(0_u8);
+    while let Some((digit, rest)) = s.split_first()
+        && ctype::isdigit(digit.into()) != 0
+    {
+        n = T::from(10) * n - T::from(digit - b'0');
+        s = rest;
+    }
+
+    if neg_sign { n } else { T::from(0) - n }
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/atoi.html>.
