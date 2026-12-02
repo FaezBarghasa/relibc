@@ -1,13 +1,7 @@
-<<<<<<< HEAD
 //! signal implementation for Redox, following http://pubs.opengroup.org/onlinepubs/7908799/xsh/signal.h.html
 //!
 //! This module implements the `signal.h` header, providing facilities for handling signals,
 //! including signal handlers, signal masks, and sending signals to processes.
-=======
-//! `signal.h` implementation.
-//!
-//! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/signal.h.html>.
->>>>>>> upstream/master
 
 use core::{mem, ptr};
 
@@ -244,24 +238,14 @@ pub type stack_t = sigaltstack;
 //NOTE for the following two functions, to see why they're implemented slightly differently from their intended behavior, read
 //     https://git.musl-libc.org/cgit/musl/commit/?id=583e55122e767b1586286a0d9c35e2a4027998ab
 #[unsafe(no_mangle)]
-<<<<<<< HEAD
 unsafe extern "C" fn __sigsetjmp_tail(jb: *mut u64, savemask: i32) -> i32 {
     if savemask != 0 {
         let set = jb.offset(setjmp::_JBLEN as isize);
         sigprocmask(SIG_SETMASK, ptr::null_mut(), set);
-=======
-unsafe extern "C" fn __sigsetjmp_tail(jb: *mut c_ulonglong, ret: c_int) -> c_int {
-    let set = jb.wrapping_add(9);
-    if ret > 0 {
-        unsafe { sigprocmask(SIG_SETMASK, set, ptr::null_mut()) };
-    } else {
-        unsafe { sigprocmask(SIG_SETMASK, ptr::null_mut(), set) };
->>>>>>> upstream/master
     }
     0
 }
 
-<<<<<<< HEAD
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn siglongjmp(jb: *mut u64, ret: i32) {
     let set = jb.offset(setjmp::_JBLEN as isize);
@@ -269,14 +253,6 @@ pub unsafe extern "C" fn siglongjmp(jb: *mut u64, ret: i32) {
     setjmp::longjmp(jb, ret);
 }
 
-=======
-/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/kill.html>.
-///
-/// Sends a signal to a process or a group of processes specified by `pid`.
-///
-/// Upon success, returns `0`. Upon failure, returns `-1` and sets errno to
-/// indicate the error. No signal is sent if failed.
->>>>>>> upstream/master
 #[unsafe(no_mangle)]
 pub extern "C" fn kill(pid: pid_t, sig: c_int) -> c_int {
     Sys::kill(pid, sig).map(|()| 0).or_minus_one_errno()

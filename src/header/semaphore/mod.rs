@@ -26,14 +26,8 @@ pub type RlctSempahore = crate::sync::Semaphore;
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sem_close.html>.
 // #[unsafe(no_mangle)]
-<<<<<<< HEAD
 pub unsafe extern "C" fn sem_close(_sem: *mut sem_t) -> c_int {
     0
-=======
-#[expect(unused_variables, reason = "function not yet implemented")]
-pub unsafe extern "C" fn sem_close(sem: *mut sem_t) -> c_int {
-    todo!("named semaphores")
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sem_destroy.html>.
@@ -91,14 +85,8 @@ pub unsafe extern "C" fn sem_trywait(sem: *mut sem_t) -> c_int {
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sem_unlink.html>.
 // #[unsafe(no_mangle)]
-<<<<<<< HEAD
 pub unsafe extern "C" fn sem_unlink(_name: *const c_char) -> c_int {
     0
-=======
-#[expect(unused_variables, reason = "function not yet implemented")]
-pub unsafe extern "C" fn sem_unlink(name: *const c_char) -> c_int {
-    todo!("named semaphores")
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/sem_trywait.html>.

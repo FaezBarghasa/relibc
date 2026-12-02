@@ -6,14 +6,8 @@ use core::{
 
 use ioslice::IoSlice;
 use syscall::{
-<<<<<<< HEAD
     error::{self, Error, Result, EINTR},
     CallFlags, TimeSpec, EINVAL, ERESTART,
-=======
-    Call, CallFlags, EINVAL, ERESTART, FileTableVerb, StdFsCallKind, TimeSpec,
-    data::StdFsCallMeta,
-    error::{self, EAGAIN, EBADF, EEXIST, EINTR, EMFILE, ENODEV, ESRCH, Error, Result},
->>>>>>> upstream/master
 };
 
 pub use redox_path::RedoxPath;
@@ -24,16 +18,7 @@ use crate::{
     proc::{FdGuard, FdGuardUpper},
     read_proc_meta,
     signal::tmp_disable_signals,
-<<<<<<< HEAD
     DynamicProcInfo, RtTcb, Tcb, DYNAMIC_PROC_INFO,
-=======
-    sync::Mutex,
-};
-use alloc::{collections::btree_set::BTreeSet, vec::Vec};
-use redox_protocols::protocol::{
-    F_DUPFD_CLOEXEC, NsDup, O_CLOEXEC, ProcCall, ProcKillTarget, Rlimit, RtSigInfo, ThreadCall,
-    WaitFlags,
->>>>>>> upstream/master
 };
 
 #[inline]

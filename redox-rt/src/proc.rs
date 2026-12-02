@@ -1,18 +1,13 @@
-<<<<<<< HEAD
 use core::{
     cell::SyncUnsafeCell,
     fmt::Debug,
     mem::{size_of, MaybeUninit},
 };
-=======
-use core::{cell::SyncUnsafeCell, cmp, fmt::Debug, ops::Range};
->>>>>>> upstream/master
 
 use crate::{
     arch::*,
     auxv_constants::*,
     auxv_defs::*,
-<<<<<<< HEAD
     c_rt,
     protocol::{ProcCall, ThreadCall},
     read_proc_meta,
@@ -33,12 +28,6 @@ use crate::auxv_constants::{
 use syscall::{flag::*, number::*};
 
 use crate::signal::PosixStackt;
-=======
-    read_proc_meta,
-    sys::{fstat, open, sys_call, sys_call_wo},
-};
-use redox_protocols::protocol::{O_CLOEXEC, ProcCall, ThreadCall};
->>>>>>> upstream/master
 
 use alloc::{boxed::Box, vec};
 
@@ -1084,23 +1073,12 @@ pub fn fork_inner(initial_rsp: *mut usize, args: &ForkArgs) -> Result<usize> {
             new_filetable_fd = cur_filetable_fd.dup_into_upper(b"copy")?;
 
             // This must be done before the address space is copied.
-<<<<<<< HEAD
             unsafe {
                 let proc_fd = new_proc_fd.as_ref().map_or(usize::MAX, |p| p.as_raw_fd());
                 //let _ = syscall::write(1, alloc::format!("CUR{cur_filetable_fd}PROC{new_proc_fd}THR{new_thr_fd}\n").as_bytes());
                 initial_rsp.write(cur_filetable_fd.as_raw_fd());
                 initial_rsp.add(1).write(proc_fd);
                 initial_rsp.add(2).write(new_thr_fd.as_raw_fd());
-=======
-            let proc_fd = new_proc_fd.as_ref().map_or(usize::MAX, |p| p.as_raw_fd());
-            //let _ = syscall::write(1, alloc::format!("FDTBL{}PROC{}THR{}\n", *cur_filetable_fd, proc_fd, *new_thr_fd).as_bytes());
-
-            ForkScratchpad {
-                cur_filetable_fd: cur_filetable_fd.as_raw_fd(),
-                new_filetable_fd: new_filetable_fd.as_raw_fd(),
-                new_proc_fd: proc_fd,
-                new_thr_fd: new_thr_fd.as_raw_fd(),
->>>>>>> upstream/master
             }
         };
         #[cfg(any(

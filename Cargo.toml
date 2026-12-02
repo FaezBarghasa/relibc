@@ -80,13 +80,8 @@ redox_syscall = "0.10"
 cc = "1"
 
 [dependencies]
-<<<<<<< HEAD
 zerocopy = { version = "0.7.35", default-features = false, features = ["derive"] }
 bitflags = "2"
-=======
-bitflags.workspace = true
-arrayvec = { version = "0.7.6", default-features = false }
->>>>>>> upstream/master
 cbitset = "0.2"
 posix-regex = { version = "0.1.4", features = ["no_std"] }
 macros = { path = "macros" }
@@ -108,20 +103,12 @@ bcrypt-pbkdf = { version = "0.10", default-features = false, features = [
 scrypt = { version = "0.11", default-features = false, features = ["simple"] }
 pbkdf2 = { version = "0.12", features = ["sha2"] }
 sha2 = { version = "0.10", default-features = false }
-<<<<<<< HEAD
 generic-rt = { path = "generic-rt", features = ["expect-tls-free"] }
 chrono-tz = {version = "0.10", default-features = false}
 chrono = {version = "0.4", default-features = false, features = ["alloc"]}
 libm = "0.2"
 object = { version = "0.32", default-features = false, features = ["elf", "read_core"] }
 blake3 = { version = "1.5.1", default-features = false }
-=======
-generic-rt = { path = "generic-rt" }
-chrono-tz = { version = "0.10", default-features = false }
-chrono = { version = "0.4", default-features = false, features = ["alloc"] }
-libm = "0.2"
-log = "0.4"
->>>>>>> upstream/master
 spin = "0.9.8"
 argon2 = "0.5.3"
 redox-rings = { git = "https://gitlab.redox-os.org/redox-os/redox-rings.git", default-features = false, features = ["sync"] }
@@ -145,7 +132,6 @@ features = ["elf", "read_core"]
 sc = "0.2.7"
 
 [target.'cfg(target_os = "redox")'.dependencies]
-<<<<<<< HEAD
 redox_syscall = "0.5.13"
 redox-rt = { path = "redox-rt", features = ["proc"] }
 redox-path = "0.3"
@@ -156,19 +142,6 @@ redox_event = { git = "https://gitlab.redox-os.org/redox-os/event.git", default-
 [features]
 default = []
 trace = []
-=======
-redox_syscall.workspace = true
-redox-rt = { path = "redox-rt" }
-redox-path.workspace = true
-redox_event = { version = "0.5.1", default-features = false, features = ["redox_syscall"] }
-ioslice.workspace = true
-redox-ioctl = { path = "redox-ioctl" }
-redox_protocols.workspace = true
-
-[features]
-# to enable trace level, take out this `no_trace`
-default = ["check_against_libc_crate", "no_trace"]
->>>>>>> upstream/master
 check_against_libc_crate = ["__libc_only_for_layout_checks"]
 math_libm = []
 no_trace = ["log/release_max_level_debug"]
@@ -181,11 +154,6 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 
-<<<<<<< HEAD
 [patch.crates-io]
 cc-11 = { git = "https://github.com/tea/cc-rs", branch = "riscv-abi-arch-fix", package = "cc" }
 redox_syscall = { git = "https://gitlab.redox-os.org/redox-os/syscall.git", package = "redox_syscall" }
-=======
-# [patch.crates-io]
-# redox_syscall = {git = "https://gitlab.redox-os.org/redox-os/kernel/"}
->>>>>>> upstream/master

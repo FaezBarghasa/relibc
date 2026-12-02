@@ -28,7 +28,6 @@ impl InnerRwLock {
             state: AtomicU32::new(0),
         }
     }
-<<<<<<< HEAD
     pub fn acquire_write_lock(&self, deadline: Option<&timespec>) {
         // Spin a few times, since this is usually faster than a syscall.
         for _ in 0..100 {
@@ -51,59 +50,6 @@ impl InnerRwLock {
                     Err(s) => {
                         state = s;
                         continue;
-=======
-    fn translate_timeout(deadline: Option<(&timespec, i32)>) -> Result<Option<timespec>, Errno> {
-        let relative = match deadline {
-            // FUTEX expect monotonic clock
-            Some((abstime, CLOCK_MONOTONIC)) => Some(abstime.clone()),
-            Some((abstime, CLOCK_REALTIME)) => Some(timespec_realtime_to_monotonic(abstime)?),
-            None => None,
-            _ => {
-                return Err(Errno(EINVAL));
-            }
-        };
-        Ok(relative)
-    }
-    pub fn acquire_write_lock(
-        &self,
-        deadline: Option<(&timespec, clockid_t)>,
-    ) -> Result<(), Errno> {
-        let relative = Self::translate_timeout(deadline)?;
-        let mut waiting_wr = self.state.load(Ordering::Relaxed) & WAITING_WR;
-
-        loop {
-            match self.state.compare_exchange_weak(
-                waiting_wr,
-                EXCLUSIVE,
-                Ordering::Acquire,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(actual) => {
-                    let expected = if actual & COUNT_MASK != EXCLUSIVE {
-                        // Set the exclusive bit, but only if we're waiting for readers, to avoid
-                        // reader starvation by overprioritizing write locks.
-                        self.state.fetch_or(WAITING_WR, Ordering::Relaxed);
-
-                        actual | WAITING_WR
-                    } else {
-                        actual
-                    };
-                    waiting_wr = expected & WAITING_WR;
-
-                    if actual & COUNT_MASK > 0 {
-                        if crate::sync::futex_wait(&self.state, expected, relative.as_ref())
-                            == super::FutexWaitResult::TimedOut
-                        {
-                            return Err(Errno(ETIMEDOUT));
-                        }
-                    } else {
-                        // We must avoid blocking indefinitely in our `futex_wait()`, in this case
-                        // where it's possible that `self.state == expected` but our futex might
-                        // never be woken again, because it's possible that all other threads
-                        // already did their `futex_wake()` before we would've done our
-                        // `futex_wait()`.
->>>>>>> upstream/master
                     }
                 }
             }
@@ -120,7 +66,6 @@ impl InnerRwLock {
 
         Ok(())
     }
-<<<<<<< HEAD
     pub fn acquire_read_lock(&self, deadline: Option<&timespec>) {
         // Spin a few times, since this is usually faster than a syscall.
         for _ in 0..100 {
@@ -150,16 +95,6 @@ impl InnerRwLock {
 
             // Wait for the writer to finish.
             let _ = crate::sync::futex_wait(&self.state, state, deadline);
-=======
-    pub fn acquire_read_lock(&self, deadline: Option<(&timespec, clockid_t)>) -> Result<(), Errno> {
-        let relative = Self::translate_timeout(deadline)?;
-        while let Err(old) = self.try_acquire_read_lock() {
-            if crate::sync::futex_wait(&self.state, old, relative.as_ref())
-                == super::FutexWaitResult::TimedOut
-            {
-                return Err(Errno(ETIMEDOUT));
-            }
->>>>>>> upstream/master
         }
 
         Ok(())

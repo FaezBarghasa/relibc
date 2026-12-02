@@ -8,13 +8,8 @@
 
 use core::{convert::TryFrom, intrinsics, iter, mem, ptr, slice};
 use rand::{
-<<<<<<< HEAD
     distributions::{Alphanumeric, Distribution, Uniform},
     Rng, SeedableRng,
-=======
-    RngExt, SeedableRng,
-    distr::{Alphanumeric, Distribution, Uniform},
->>>>>>> upstream/master
 };
 use rand_jitter::JitterRng;
 use rand_xorshift::XorShiftRng;
@@ -29,16 +24,9 @@ use crate::{
         errno::{self, *},
         fcntl::{O_ACCMODE, O_CLOEXEC, O_CREAT, O_EXCL, O_PATH, O_RDWR, open},
         limits,
-<<<<<<< HEAD
         stdio::{flush_io_streams, snprintf},
         string::*,
         sys_ioctl::*,
-=======
-        stdio::flush_io_streams,
-        stdlib::sort::{QsortContext, QsortRContext},
-        string::{strlen, strncmp},
-        sys_ioctl::{TIOCGPTN, TIOCSPTLCK, ioctl},
->>>>>>> upstream/master
         time::constants::CLOCK_MONOTONIC,
         unistd::{self, sysconf, _SC_PAGESIZE},
         wchar::*,
@@ -46,17 +34,9 @@ use crate::{
     ld_so,
     out::Out,
     platform::{
-<<<<<<< HEAD
         self,
         types::{wchar_t, *},
         Pal, Sys,
-=======
-        self, Pal, Sys,
-        types::{
-            c_char, c_double, c_float, c_int, c_long, c_longlong, c_uint, c_ulong, c_ulonglong,
-            c_ushort, c_void, size_t, ssize_t, uintptr_t, wchar_t,
-        },
->>>>>>> upstream/master
     },
     raw_cell::RawCell,
     sync::Once,
@@ -223,24 +203,12 @@ fn dec_num_from_ascii<T: From<u8> + core::ops::Mul<Output = T> + core::ops::Sub<
         _ => false,
     };
 
-<<<<<<< HEAD
         if neg_sign {
             n
         } else {
             -n
         }
     }};
-=======
-    let mut n = T::from(0_u8);
-    while let Some((digit, rest)) = s.split_first()
-        && ctype::isdigit(digit.into()) != 0
-    {
-        n = T::from(10) * n - T::from(digit - b'0');
-        s = rest;
-    }
-
-    if neg_sign { n } else { T::from(0) - n }
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/atoi.html>.
@@ -856,13 +824,8 @@ pub unsafe extern "C" fn memalign(alignment: size_t, size: size_t) -> *mut c_voi
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mblen(s: *const c_char, n: size_t) -> c_int {
     let mut wc: wchar_t = 0;
-<<<<<<< HEAD
     let mut state: mbstate_t = unsafe { core::mem::zeroed() };
     let result: usize = mbrtowc(&mut wc, s, n, &mut state);
-=======
-    let mut state: mbstate_t = mbstate_t {};
-    let result: usize = unsafe { mbrtowc(&raw mut wc, s, n, &raw mut state) };
->>>>>>> upstream/master
 
     if result == (-1isize).cast_unsigned() {
         return -1;
@@ -877,25 +840,15 @@ pub unsafe extern "C" fn mblen(s: *const c_char, n: size_t) -> c_int {
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/mbstowcs.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mbstowcs(pwcs: *mut wchar_t, mut s: *const c_char, n: size_t) -> size_t {
-<<<<<<< HEAD
     let mut state: mbstate_t = unsafe { core::mem::zeroed() };
     mbsrtowcs(pwcs, &mut s, n, &mut state)
-=======
-    let mut state: mbstate_t = mbstate_t {};
-    unsafe { mbsrtowcs(pwcs, &raw mut s, n, &raw mut state) }
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/mbtowc.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mbtowc(pwc: *mut wchar_t, s: *const c_char, n: size_t) -> c_int {
-<<<<<<< HEAD
     let mut state: mbstate_t = unsafe { core::mem::zeroed() };
     mbrtowc(pwc, s, n, &mut state) as c_int
-=======
-    let mut state: mbstate_t = mbstate_t {};
-    (unsafe { mbrtowc(pwc, s, n, &raw mut state) }) as c_int
->>>>>>> upstream/master
 }
 
 fn inner_mktemp<T, F>(name: *mut c_char, suffix_len: c_int, mut attempt: F) -> Option<T>
@@ -1070,7 +1023,6 @@ pub unsafe extern "C" fn posix_memalign(
 ) -> c_int {
     const VOID_PTR_SIZE: usize = mem::size_of::<*mut c_void>();
 
-<<<<<<< HEAD
     if alignment % VOID_PTR_SIZE == 0 && alignment.is_power_of_two() {
         let ptr = platform::alloc_align(size, alignment);
         *memptr = ptr;
@@ -1079,12 +1031,6 @@ pub unsafe extern "C" fn posix_memalign(
         } else {
             0
         }
-=======
-    if alignment.is_multiple_of(VOID_PTR_SIZE) && alignment.is_power_of_two() {
-        let ptr = unsafe { platform::alloc_align(size, alignment) };
-        unsafe { *memptr = ptr };
-        if ptr.is_null() { ENOMEM } else { 0 }
->>>>>>> upstream/master
     } else {
         unsafe { *memptr = ptr::null_mut() };
         EINVAL
@@ -1235,21 +1181,12 @@ pub unsafe extern "C" fn qsort(
         if nel > 0 {
             // XXX: maybe try to do mergesort/timsort first and fallback to introsort if memory
             //      allocation fails?  not sure what is ideal
-<<<<<<< HEAD
             sort::introsort(base as *mut c_char, nel, width, |a, b| comp(a, b));
-=======
-            let mut ctx = QsortContext { comp };
-            unsafe { sort::introsort(base.cast::<c_char>(), nel, width, &mut ctx) };
->>>>>>> upstream/master
         }
     }
 }
 
-<<<<<<< HEAD
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/qsort.html>.
-=======
-/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/qsort_r.html>.
->>>>>>> upstream/master
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qsort_r(
     base: *mut c_void,
@@ -1258,16 +1195,10 @@ pub unsafe extern "C" fn qsort_r(
     compar: Option<extern "C" fn(*const c_void, *const c_void, *mut c_void) -> c_int>,
     arg: *mut c_void,
 ) {
-<<<<<<< HEAD
     if let Some(comp) = compar {
         if nel > 0 {
             sort::introsort(base as *mut c_char, nel, width, |a, b| comp(a, b, arg));
         }
-=======
-    if let (Some(comp), true) = (compar, nel > 0) {
-        let mut ctx = QsortRContext { comp, arg };
-        unsafe { sort::introsort(base.cast::<c_char>(), nel, width, &mut ctx) };
->>>>>>> upstream/master
     }
 }
 
@@ -1421,12 +1352,7 @@ pub unsafe extern "C" fn realpath(pathname: *const c_char, resolved: *mut c_char
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/getenv.html>.
-<<<<<<< HEAD
 #[unsafe(no_mangle)]
-=======
-// #[unsafe(no_mangle)]
-#[expect(unused_variables, reason = "function not yet implemented")]
->>>>>>> upstream/master
 pub unsafe extern "C" fn secure_getenv(name: *const c_char) -> *mut c_char {
     let secure = crate::header::sys_auxv::getauxval(crate::platform::auxv_defs::AT_SECURE as _);
     if secure != 0 {
@@ -1530,14 +1456,8 @@ pub unsafe extern "C" fn setenv(
 /// Specifications Issue 8.
 #[deprecated]
 // #[unsafe(no_mangle)]
-<<<<<<< HEAD
 pub unsafe extern "C" fn setkey(_key: *const c_char) {
     platform::ERRNO.set(ENOSYS);
-=======
-#[expect(unused_variables, reason = "function not yet implemented")]
-pub unsafe extern "C" fn setkey(key: *const c_char) {
-    unimplemented!();
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/initstate.html>.
@@ -1959,25 +1879,15 @@ pub unsafe extern "C" fn valloc(size: size_t) -> *mut c_void {
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wcstombs.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wcstombs(s: *mut c_char, mut pwcs: *const wchar_t, n: size_t) -> size_t {
-<<<<<<< HEAD
     let mut state: mbstate_t = unsafe { core::mem::zeroed() };
     wcsrtombs(s, &mut pwcs, n, &mut state)
-=======
-    let mut state: mbstate_t = mbstate_t {};
-    unsafe { wcsrtombs(s, &raw mut pwcs, n, &raw mut state) }
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wctomb.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wctomb(s: *mut c_char, wc: wchar_t) -> c_int {
-<<<<<<< HEAD
     let mut state: mbstate_t = unsafe { core::mem::zeroed() };
     let result: usize = wcrtomb(s, wc, &mut state);
-=======
-    let mut state: mbstate_t = mbstate_t {};
-    let result: usize = unsafe { wcrtomb(s, wc, &raw mut state) };
->>>>>>> upstream/master
 
     if result == (-1isize).cast_unsigned() {
         return -1;

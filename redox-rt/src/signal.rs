@@ -11,7 +11,6 @@ use syscall::{
 
 use crate::{
     arch::*,
-<<<<<<< HEAD
     current_proc_fd,
     protocol::{
         ProcCall, RtSigInfo, ThreadCall, SIGCHLD, SIGCONT, SIGKILL, SIGSTOP, SIGTSTP, SIGTTIN,
@@ -21,16 +20,6 @@ use crate::{
     sync::Mutex,
     sys::{proc_call, this_thread_call},
     RtTcb, Tcb,
-=======
-    current_proc_fd, static_proc_info,
-    sync::Mutex,
-    sys::{sys_call, sys_call_rw, this_thread_call},
-};
-
-use redox_protocols::protocol::{
-    ProcCall, RtSigInfo, SIGCHLD, SIGCONT, SIGKILL, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU, SIGURG,
-    SIGWINCH, ThreadCall,
->>>>>>> upstream/master
 };
 
 #[cfg(target_arch = "x86_64")]

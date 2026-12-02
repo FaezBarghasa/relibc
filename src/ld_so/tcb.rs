@@ -376,16 +376,9 @@ impl Tcb {
         thr_fd: Option<redox_rt::proc::FdGuardUpper>,
     ) {
         unsafe {
-<<<<<<< HEAD
             tcb.os_specific.thr_fd.get().write(Some(thr_fd));
             let rt_tcb = &*(tcb as *const GenericTcb<OsSpecific, ()> as *const redox_rt::Tcb);
             redox_rt::tcb_activate(rt_tcb)
-=======
-            if let Some(thr_fd) = thr_fd {
-                os.thr_fd.get().write(Some(thr_fd));
-            }
-            redox_rt::tcb_activate(os, tls_end, tls_len)
->>>>>>> upstream/master
         }
     }
 }

@@ -9,12 +9,8 @@ use crate::{
     c_str::{CStr, CString},
     error::{Errno, ResultExt},
     header::{
-<<<<<<< HEAD
         errno::{EFAULT, EOVERFLOW, ENOSYS},
         fcntl::O_RDONLY,
-=======
-        errno::{EINVAL, ENOMEM, EOVERFLOW, ETIMEDOUT},
->>>>>>> upstream/master
         signal::sigevent,
         stdlib,
         time::posix_tz::PosixTz,
@@ -30,12 +26,8 @@ use crate::{
     raw_cell::RawCell,
     sync::{Mutex, MutexGuard},
 };
-<<<<<<< HEAD
 
 use alloc::{boxed::Box, collections::BTreeSet, string::String, vec::Vec};
-=======
-use alloc::collections::BTreeSet;
->>>>>>> upstream/master
 use chrono::{
     DateTime, Datelike, NaiveDate, NaiveDateTime, Offset, TimeZone, Timelike, Utc,
     offset::MappedLocalTime,
@@ -247,17 +239,10 @@ pub extern "C" fn clock() -> clock_t {
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/clock_getcpuclockid.html>.
-<<<<<<< HEAD
 #[unsafe(no_mangle)]
 pub extern "C" fn clock_getcpuclockid(_pid: pid_t, _clock_id: *mut clockid_t) -> c_int {
     platform::ERRNO.set(ENOSYS);
     ENOSYS
-=======
-// #[unsafe(no_mangle)]
-#[expect(unused_variables, reason = "function not yet implemented")]
-pub extern "C" fn clock_getcpuclockid(pid: pid_t, clock_id: *mut clockid_t) -> c_int {
-    unimplemented!();
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/clock_getres.html>.
@@ -277,12 +262,7 @@ pub unsafe extern "C" fn clock_gettime(clock_id: clockid_t, tp: *mut timespec) -
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/clock_nanosleep.html>.
-<<<<<<< HEAD
 #[unsafe(no_mangle)]
-=======
-// #[unsafe(no_mangle)]
-#[expect(unused_variables, reason = "function not yet implemented")]
->>>>>>> upstream/master
 pub extern "C" fn clock_nanosleep(
     _clock_id: clockid_t,
     _flags: c_int,
@@ -349,15 +329,9 @@ pub unsafe extern "C" fn difftime(time1: time_t, time0: time_t) -> c_double {
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/getdate.html>.
 // #[unsafe(no_mangle)]
-<<<<<<< HEAD
 pub unsafe extern "C" fn getdate(_string: *const c_char) -> *const tm {
     platform::ERRNO.set(ENOSYS);
     ptr::null()
-=======
-#[expect(unused_variables, reason = "function not yet implemented")]
-pub unsafe extern "C" fn getdate(string: *const c_char) -> *const tm {
-    unimplemented!();
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/gmtime.html>.
@@ -644,15 +618,9 @@ pub unsafe extern "C" fn timer_delete(timerid: timer_t) -> c_int {
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/timer_getoverrun.html>.
 // #[unsafe(no_mangle)]
-<<<<<<< HEAD
 pub extern "C" fn timer_getoverrun(_timerid: timer_t) -> c_int {
     platform::ERRNO.set(ENOSYS);
     -1
-=======
-#[expect(unused_variables, reason = "function not yet implemented")]
-pub extern "C" fn timer_getoverrun(timerid: timer_t) -> c_int {
-    unimplemented!();
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/timer_gettime.html>.
@@ -692,7 +660,6 @@ pub unsafe extern "C" fn timer_settime(
 /// * only mandates TIME_UTC as a base
 ///
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/timespec_get.html>.
-<<<<<<< HEAD
 // #[unsafe(no_mangle)]
 pub extern "C" fn timespec_get(ts: *mut timespec, base: c_int) -> c_int {
     if base != TIME_UTC || ts.is_null() {
@@ -704,23 +671,6 @@ pub extern "C" fn timespec_get(ts: *mut timespec, base: c_int) -> c_int {
     } else {
         0
     }
-=======
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn timespec_get(tp: *mut timespec, base: c_int) -> c_int {
-    let tp = unsafe { Out::nonnull(tp) };
-    Sys::clock_gettime(base - 1, tp).map(|()| base).unwrap_or(0)
-}
-
-/// ISO C equivalent to [`Sys::clock_getres`].
-///
-/// The main differences are that this function:
-/// * returns `0` on error and `base` on success
-/// * only mandates TIME_UTC as a base
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn timespec_getres(res: *mut timespec, base: c_int) -> c_int {
-    let res = unsafe { Out::nullable(res) };
-    Sys::clock_getres(base - 1, res).map(|()| base).unwrap_or(0)
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/tzset.html>.

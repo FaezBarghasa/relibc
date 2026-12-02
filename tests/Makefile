@@ -1,6 +1,5 @@
 include ../config.mk
 
-<<<<<<< HEAD
 # If compiling for Redox, SKIP_REDOX must be 1
 ifeq ($(SKIP_REDOX),1)
 REDOX_FAILING_TESTS=
@@ -315,11 +314,6 @@ EXPECT_INPUT_BINS=$(patsubst %,$(BUILD)/bins_expect_input/%,$(EXPECT_INPUT_NAMES
 endif
 
 EXPECT_BINS=$(patsubst %,$(BUILD)/bins_static/%,$(EXPECT_NAMES))
-=======
-IS_REDOX?=0
-IS_STATIC?=0
-BUILD?=./build_$(TARGET)
->>>>>>> upstream/master
 
 include ./Makefile.tests.mk
 

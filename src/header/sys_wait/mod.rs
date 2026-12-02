@@ -54,27 +54,11 @@ pub unsafe extern "C" fn wait(stat_loc: *mut c_int) -> pid_t {
     unsafe { waitpid(!0, stat_loc, 0) }
 }
 
-<<<<<<< HEAD
 // #[unsafe(no_mangle)]
 // pub unsafe extern "C" fn wait3(
 //     stat_loc: *mut c_int,
 //     options: c_int,
 // See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/waitpid.html>.
-=======
-/*
- * TODO: implement idtype_t, id_t, and siginfo_t
- *
- * #[unsafe(no_mangle)]
- * pub unsafe extern "C" fn waitid(
- *     idtype: idtype_t,
- *     id: id_t,
- *     infop: siginfo_t,
- *     options: c_int
- *  ) -> c_int {
- *      unimplemented!();
- *  }
- */
->>>>>>> upstream/master
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/waitpid.html>.
 ///

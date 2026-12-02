@@ -88,11 +88,15 @@ impl<Os, Platform> GenericTcb<Os, Platform> {
         unsafe { Some(&mut *Self::current_ptr()?) }
     }
 }
-<<<<<<< HEAD
 pub fn panic_notls(_msg: impl core::fmt::Display) -> ! {
-    // TODO: actually print _msg, perhaps by having panic_notls take a `T: DebugBackend` that can
-    // propagate until called by e.g. relibc start
-    core::intrinsics::abort();
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("ud2", options(noreturn))
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    loop {
+        core::hint::spin_loop();
+    }
 }
 
 #[cfg(feature = "expect-tls-free")]
@@ -125,5 +129,3 @@ impl<T> ExpectTlsFree for Option<T> {
         }
     }
 }
-=======
->>>>>>> upstream/master

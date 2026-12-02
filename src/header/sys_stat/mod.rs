@@ -1,13 +1,7 @@
-<<<<<<< HEAD
 //! stat implementation for Redox, following http://pubs.opengroup.org/onlinepubs/7908799/xsh/sysstat.h.html
 //!
 //! This module implements the `sys/stat.h` header, defining data structures and functions for
 //! obtaining file status (metadata) such as size, permissions, and ownership.
-=======
-//! `sys/stat.h` implementation.
-//!
-//! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/sys_stat.h.html>.
->>>>>>> upstream/master
 
 use crate::{
     c_str::CStr,

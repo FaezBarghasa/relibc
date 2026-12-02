@@ -242,11 +242,6 @@ pub mod wchar;
 pub mod wctype;
 // TODO: wordexp.h
 // TODO: xti.h (deprecated)
-<<<<<<< HEAD
 
 pub mod sys_binder;
 pub mod sys_sync;
-=======
-#[cfg(target_os = "redox")]
-pub mod redox_ring;
->>>>>>> upstream/master

@@ -69,7 +69,6 @@ pub unsafe extern "C" fn memchr(
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/memcmp.html>.
 #[unsafe(no_mangle)]
-<<<<<<< HEAD
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn memcmp(s1: *const c_void, s2: *const c_void, n: usize) -> c_int {
     let s1 = s1 as *const u8;
@@ -80,37 +79,6 @@ pub unsafe extern "C" fn memcmp(s1: *const c_void, s2: *const c_void, n: usize) 
         if a != b {
             return a as c_int - b as c_int;
         }
-=======
-pub unsafe extern "C" fn memcmp(s1: *const c_void, s2: *const c_void, n: size_t) -> c_int {
-    let (div, rem) = (n / mem::size_of::<size_t>(), n % mem::size_of::<size_t>());
-    let mut a = s1.cast::<usize>();
-    let mut b = s2.cast::<usize>();
-    for _ in 0..div {
-        // SAFETY: `s1` and `s2` are `*const c_void`, which only guarantees byte
-        // alignment. Hence `a` and `b` may be unaligned.
-        if unsafe { a.read_unaligned() } != unsafe { b.read_unaligned() } {
-            for i in 0..mem::size_of::<usize>() {
-                let c = unsafe { *(a.cast::<u8>()).add(i) };
-                let d = unsafe { *(b.cast::<u8>()).add(i) };
-                if c != d {
-                    return c_int::from(c) - c_int::from(d);
-                }
-            }
-            unreachable!()
-        }
-        a = unsafe { a.add(1) };
-        b = unsafe { b.add(1) };
-    }
-
-    let mut a = a.cast::<u8>();
-    let mut b = b.cast::<u8>();
-    for _ in 0..rem {
-        if unsafe { *a } != unsafe { *b } {
-            return c_int::from(unsafe { *a }) - c_int::from(unsafe { *b });
-        }
-        a = unsafe { a.add(1) };
-        b = unsafe { b.add(1) };
->>>>>>> upstream/master
     }
     0
 }
@@ -125,13 +93,7 @@ pub unsafe extern "C" fn memcmp(s1: *const c_void, s2: *const c_void, n: size_t)
 ///     - `s2` is convertible to a `&[MaybeUninit<u8>]` with length `n`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn memcpy(s1: *mut c_void, s2: *const c_void, n: size_t) -> *mut c_void {
-<<<<<<< HEAD
     ptr::copy_nonoverlapping(s2 as *const u8, s1 as *mut u8, n);
-=======
-    for i in 0..n {
-        unsafe { *s1.cast::<u8>().add(i) = *s2.cast::<u8>().add(i) };
-    }
->>>>>>> upstream/master
     s1
 }
 
@@ -175,25 +137,7 @@ pub unsafe extern "C" fn memmem(
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/memmove.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn memmove(s1: *mut c_void, s2: *const c_void, n: size_t) -> *mut c_void {
-<<<<<<< HEAD
     ptr::copy(s2 as *const u8, s1 as *mut u8, n);
-=======
-    if s2 < s1.cast_const() {
-        // copy from end
-        let mut i = n;
-        while i != 0 {
-            i -= 1;
-            unsafe { *s1.cast::<u8>().add(i) = *s2.cast::<u8>().add(i) };
-        }
-    } else {
-        // copy from beginning
-        let mut i = 0;
-        while i < n {
-            unsafe { *s1.cast::<u8>().add(i) = *s2.cast::<u8>().add(i) };
-            i += 1;
-        }
-    }
->>>>>>> upstream/master
     s1
 }
 
@@ -223,13 +167,7 @@ pub unsafe extern "C" fn memrchr(
 /// Casting of `c` may result in truncation or sign loss.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn memset(s: *mut c_void, c: c_int, n: size_t) -> *mut c_void {
-<<<<<<< HEAD
     ptr::write_bytes(s as *mut u8, c as u8, n);
-=======
-    for i in 0..n {
-        unsafe { *s.cast::<u8>().add(i) = c as u8 };
-    }
->>>>>>> upstream/master
     s
 }
 
@@ -512,7 +450,6 @@ pub unsafe extern "C" fn strlcpy(dst: *mut c_char, src: *const c_char, dstsize: 
 /// Always successful. The return value never represents an error.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn strlen(s: *const c_char) -> size_t {
-<<<<<<< HEAD
     let mut ptr = s as *const u8;
     let mut len = 0;
     while *ptr != 0 {
@@ -520,11 +457,6 @@ pub unsafe extern "C" fn strlen(s: *const c_char) -> size_t {
         len += 1;
     }
     len
-=======
-    unsafe { NulTerminated::new(s) }
-        .map(Iterator::count)
-        .unwrap_or(0)
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/strncat.html>.

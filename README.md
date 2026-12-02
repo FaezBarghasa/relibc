@@ -137,7 +137,6 @@ Relibc has a test suite that also runs every time a new commit get pushed. You c
 
 Couple of notes:
 
-<<<<<<< HEAD
 If you did changes to your tests, run `make clean all` to rebuild the executables.
 
 ### Redox OS Testing
@@ -169,11 +168,6 @@ If you want to run one test, run the following command:
 ```sh
 tests/bins_static/test-name
 ```
-=======
-- Relibc and its tests will rebuild if files are changed, however switching between arch or host requires you to run `make clean`
-- Redoxer is needed to run tests for Redox without `--host`. You can install it using `cargo install redoxer`
-- Tests can hang, the test runner can anticipate this, assuming the kernel doesn't hang too.
->>>>>>> upstream/master
 
 ## Issues
 

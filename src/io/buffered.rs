@@ -491,7 +491,6 @@ impl<W: Write> BufWriter<W> {
 
 impl<W: Write> Write for BufWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-<<<<<<< HEAD
         if buf.len() >= self.buf.capacity() {
             self.flush_buf()?;
             // If the buffer is larger than our capacity, we can map it directly
@@ -500,21 +499,6 @@ impl<W: Write> Write for BufWriter<W> {
             let len = buf.len();
             io::flush_mmap(ptr, len)?;
             Ok(len)
-=======
-        let mut cap = self.buf.capacity();
-        if cap == 0 {
-            self.buf = Vec::with_capacity(DEFAULT_BUF_SIZE);
-            cap = DEFAULT_BUF_SIZE;
-        }
-        if self.buf.len() + buf.len() > cap {
-            self.flush_buf()?;
-        }
-        if buf.len() >= cap {
-            self.panicked = true;
-            let r = self.inner.as_mut().unwrap().write(buf);
-            self.panicked = false;
-            r
->>>>>>> upstream/master
         } else {
             // If the incoming buffer won't fit in the remaining space of our
             // buffer, flush our buffer first.

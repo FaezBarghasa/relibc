@@ -1,11 +1,6 @@
 use alloc::{
-<<<<<<< HEAD
     collections::{BTreeMap, VecDeque},
     rc::Rc,
-=======
-    borrow::Cow,
-    collections::BTreeMap,
->>>>>>> upstream/master
     string::{String, ToString},
     sync::{Arc, Weak},
     vec::Vec,
@@ -13,11 +8,7 @@ use alloc::{
 use object::elf;
 #[cfg(not(target_arch = "x86"))]
 use object::{
-<<<<<<< HEAD
     elf,
-=======
-    NativeEndian,
->>>>>>> upstream/master
     read::elf::{Rela as _, Sym},
     NativeEndian, SymbolIndex,
 };
@@ -35,22 +26,11 @@ use crate::{
         sys_mman,
         unistd::F_OK,
     },
-<<<<<<< HEAD
     ld_so::dso::{resolve_sym, SymbolBinding},
     out::Out,
     platform::{
         types::{c_int, c_uint, c_void},
         Pal, Sys,
-=======
-    ld_so::{
-        debug::LinkMapGuard,
-        dso::{Dyn, ElfFile, MemoryMapHandle, SymbolBinding},
-    },
-    out::Out,
-    platform::{
-        Pal, Sys,
-        types::{c_int, c_void},
->>>>>>> upstream/master
     },
     sync::rwlock::RwLock,
 };
@@ -62,14 +42,9 @@ use crate::{ld_so::dso::resolve_sym, platform::types::c_uint};
 use super::dso::Rela;
 use super::{
     access::accessible,
-<<<<<<< HEAD
     callbacks::LinkerCallbacks,
     debug::{RTLDState, _dl_debug_state, _r_debug},
     dso::{ProgramHeader, Rela, DSO},
-=======
-    debug::{_dl_debug_state, _r_debug, RTLDState},
-    dso::{DSO, ProgramHeader},
->>>>>>> upstream/master
     tcb::{Master, Tcb},
     PATH_SEP,
 };
@@ -430,11 +405,8 @@ pub struct Linker {
     tls_size: usize,
     objects: BTreeMap<usize, Arc<DSO>>,
     name_to_object_id_map: BTreeMap<String, usize>,
-<<<<<<< HEAD
     library_cache: BTreeMap<String, String>,
     pub cbs: Rc<RefCell<LinkerCallbacks>>,
-=======
->>>>>>> upstream/master
 }
 
 const ROOT_ID: usize = 1;
@@ -449,11 +421,8 @@ impl Linker {
             tls_size: 0,
             objects: BTreeMap::new(),
             name_to_object_id_map: BTreeMap::new(),
-<<<<<<< HEAD
             library_cache: BTreeMap::new(),
             cbs: Rc::new(RefCell::new(LinkerCallbacks::new())),
-=======
->>>>>>> upstream/master
         }
     }
 
@@ -488,7 +457,6 @@ impl Linker {
             noload
         );
 
-<<<<<<< HEAD
         if noload && resolve == Resolve::Now {
             // Do not perform lazy binding anymore.
             // * Check if loaded with Resolve::Now and if so, early return.
@@ -501,9 +469,6 @@ impl Linker {
         }
 
         match name {
-=======
-        let object = match name {
->>>>>>> upstream/master
             Some(name) => {
                 if let Some(id) = self.name_to_object_id_map.get(name) {
                     let obj = self.objects.get(id).unwrap();
@@ -857,41 +822,7 @@ impl Linker {
         self.objects.insert(obj.id, obj);
     }
 
-<<<<<<< HEAD
     fn load_objects_bfs<'a>(
-=======
-    pub fn load_my_symbols(&mut self) {
-        if !self.config.debug_flags.contains(DebugFlags::SYMBOLS) {
-            return;
-        }
-        let file = self
-            .search_object("/lib/libc.so.6", None)
-            .ok()
-            .and_then(|s| self.read_file(&s).ok());
-        if let Some(data) = file.as_ref().map(|s| s.data())
-            && let Some(link) = self.me.link.as_mut()
-            && let Ok(elf) = ElfFile::parse(data)
-        {
-            self.me.mmap_symbols = DSO::map_debug_symbols_raw(link, &elf, data)
-        }
-    }
-
-    /// Loads the specified object and all of its dependencies.
-    ///
-    /// `new_objects` contains any new objects that were loaded. Order is
-    /// reverse of how the scope is populated.
-    ///
-    /// The scope is populated such that the loaded objects are in breadth-first
-    /// order. This means that first the requested object is added to the scope,
-    /// and then its dependencies are added in the order of their respective
-    /// `DT_NEEDED` entries in the requested object. This is done recursively
-    /// until all dependencies have been loaded.
-    ///
-    /// If a dependency has already been loaded, it is *not* added to the scope
-    /// nor to `new_objects`.
-    #[expect(clippy::too_many_arguments)]
-    fn load_objects_recursive(
->>>>>>> upstream/master
         &mut self,
         name: &str,
         parent_runpath: Option<&str>,
@@ -902,7 +833,6 @@ impl Linker {
         tcb_masters: &mut Vec<Master>,
         scope_kind: ScopeKind,
     ) -> Result<Arc<DSO>> {
-<<<<<<< HEAD
         let mut queue = VecDeque::new();
         queue.push_back(name.to_string());
 
@@ -911,105 +841,10 @@ impl Linker {
         while let Some(name) = queue.pop_front() {
             if self.name_to_object_id_map.contains_key(&name) {
                 continue;
-=======
-        // fixme: double lookup slow
-        if let Some(id) = self.name_to_object_id_map.get(name) {
-            if let Some(obj) = self.objects.get(id) {
-                if let Some(scope) = dependent_scope {
-                    scope.add(obj);
-                    if scope_kind == ScopeKind::Global {
-                        GLOBAL_SCOPE.write().add(obj);
-                    }
-                } else if scope_kind == ScopeKind::Global {
-                    GLOBAL_SCOPE.write().add(obj);
-                }
-                return Ok(obj.clone());
-            }
-        } else if let Some(obj) = new_objects.iter().find(|o| o.name == name) {
-            if let Some(scope) = dependent_scope {
-                scope.add(obj);
-                if scope_kind == ScopeKind::Global {
-                    GLOBAL_SCOPE.write().add(obj);
-                }
-            } else if scope_kind == ScopeKind::Global {
-                GLOBAL_SCOPE.write().add(obj);
-            }
-            return Ok(obj.clone());
-        }
-
-        let debug = self.config.debug_flags.contains(DebugFlags::LOAD);
-        let load_symbols = self.config.debug_flags.contains(DebugFlags::SYMBOLS);
-
-        if name == "libc.so.6" || name == "libc.so" || name == "/lib/libc.so.1" {
-            let (me, master) = DSO::from_raw(
-                self.me.base,
-                self.me.dyns,
-                self.me.phdrs,
-                self.next_object_id,
-                self.next_tls_module_id,
-                self.tls_size.next_multiple_of(16),
-                self.me.link.take(),
-                self.me.mmap_symbols.take(),
-            );
-
-            if debug {
-                let bounds = me.find_bounds(self.me.phdrs);
-
-                eprintln!(
-                    "[ld.so]: loading object: libc.so.6 (aka. ld.so) at {:#x}:{:#x} (pie: {})",
-                    bounds.0, bounds.1, me.pie,
-                );
-            }
-
-            self.tls_size = master.offset;
-            self.next_tls_module_id += 1;
-            self.next_object_id += 1;
-
-            let obj = Arc::new(me);
-
-            tcb_masters.push(master);
-            objects_data.push(None);
-            new_objects.push(obj.clone());
-
-            if let Some(dependent_scope) = dependent_scope {
-                match scope_kind {
-                    ScopeKind::Local => dependent_scope.add(&obj),
-                    ScopeKind::Global => GLOBAL_SCOPE.write().add(&obj),
-                }
-            } else if let ScopeKind::Global = scope_kind {
-                GLOBAL_SCOPE.write().add(&obj);
-            }
-
-            let mut scope = Scope::local();
-            scope.set_owner(Arc::downgrade(&obj));
-            obj.scope.call_once(|| scope);
-
-            return Ok(obj);
-        }
-
-        let path = self.search_object(name, parent_runpath)?;
-        let file = self.read_file(&path)?;
-        let data = file.data();
-        let (obj, tcb_master, elf) = DSO::new(
-            &path,
-            data,
-            base_addr,
-            dlopened,
-            load_symbols,
-            self.next_object_id,
-            self.next_tls_module_id,
-            // Ensure TLS is aligned to 16 bytes for SSE
-            self.tls_size.next_multiple_of(16),
-        )
-        .map_err(|err| {
-            if debug {
-                eprintln!("[ld.so]: failed to load '{}': {}", name, err)
->>>>>>> upstream/master
             }
 
             let debug = self.config.debug_flags.contains(DebugFlags::LOAD);
 
-<<<<<<< HEAD
             let path = self.search_object(&name, parent_runpath)?;
             let file = self.read_file(&path)?;
             let data = file.data();
@@ -1017,48 +852,6 @@ impl Linker {
                 &path,
                 data,
                 base_addr,
-=======
-        if debug {
-            eprintln!(
-                "[ld.so]: loading object: {} at {:#x}:{:#x} (pie: {})",
-                name,
-                obj.mmap.as_ref().unwrap().as_ptr() as usize,
-                obj.mmap.as_ref().unwrap().as_ptr() as usize + obj.mmap.as_ref().unwrap().size(),
-                obj.pie,
-            );
-        }
-
-        self.next_object_id += 1;
-
-        if let Some(master) = tcb_master {
-            if !dlopened {
-                self.tls_size = master.offset; // => aligned ph.p_memsz
-            }
-
-            tcb_masters.push(master);
-            self.next_tls_module_id += 1;
-        }
-
-        let runpath = obj.runpath().map(|s| s.to_string());
-
-        let obj = Arc::new(obj);
-        let mut scope = Scope::local();
-
-        if let Some(dependent_scope) = dependent_scope {
-            dependent_scope.add(&obj);
-            if scope_kind == ScopeKind::Global {
-                GLOBAL_SCOPE.write().add(&obj);
-            }
-        } else if let ScopeKind::Global = scope_kind {
-            GLOBAL_SCOPE.write().add(&obj);
-        }
-
-        for dep_name in obj.dependencies() {
-            self.load_objects_recursive(
-                dep_name,
-                runpath.as_deref(),
-                None,
->>>>>>> upstream/master
                 dlopened,
                 self.next_object_id,
                 self.next_tls_module_id,
@@ -1122,7 +915,6 @@ impl Linker {
             }
         }
 
-<<<<<<< HEAD
         loaded_dso.ok_or(DlError::NotFound)
     }
 
@@ -1131,22 +923,6 @@ impl Linker {
             return Ok(path.clone());
         }
 
-=======
-        objects_data.push(Some(elf));
-        new_objects.push(obj.clone());
-
-        scope.set_owner(Arc::downgrade(&obj));
-        obj.scope.call_once(|| scope);
-
-        Ok(obj)
-    }
-
-    fn search_object<'a>(
-        &self,
-        name: &'a str,
-        parent_runpath: Option<&str>,
-    ) -> Result<Cow<'a, str>> {
->>>>>>> upstream/master
         let debug = self.config.debug_flags.contains(DebugFlags::SEARCH);
         if debug {
             eprintln!("[ld.so]: looking for '{}'", name);
@@ -1156,13 +932,9 @@ impl Linker {
             if debug {
                 eprintln!("[ld.so]: found at '{}'!", name);
             }
-<<<<<<< HEAD
             self.library_cache
                 .insert(name.to_string(), full_path.clone());
             return Ok(full_path);
-=======
-            return Ok(name.into());
->>>>>>> upstream/master
         } else {
             let mut search_paths = Vec::new();
             if let Some(runpath) = parent_runpath {
@@ -1181,13 +953,9 @@ impl Linker {
                     if debug {
                         eprintln!("[ld.so]: found at '{}'!", full_path);
                     }
-<<<<<<< HEAD
                     self.library_cache
                         .insert(name.to_string(), full_path.clone());
                     return Ok(full_path);
-=======
-                    return Ok(full_path.into());
->>>>>>> upstream/master
                 }
             }
         }

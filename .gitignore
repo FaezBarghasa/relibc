@@ -7,11 +7,6 @@ sysroot/
 *.swp
 *.swo
 /.vim
-<<<<<<< HEAD
 /solution.md
 /AGENTS.md
 /build/
-=======
-.vscode/
-
->>>>>>> upstream/master

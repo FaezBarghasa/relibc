@@ -2,16 +2,7 @@
 
 use crate::{
     error::Errno,
-<<<<<<< HEAD
     header::{errno::*, pthread::*, time::timespec},
-=======
-    header::{
-        errno::{EINVAL, ETIMEDOUT},
-        pthread::{PTHREAD_PROCESS_PRIVATE, RlctMutex},
-        time::{CLOCK_MONOTONIC, CLOCK_REALTIME, timespec, timespec_realtime_to_monotonic},
-    },
-    platform::types::clockid_t,
->>>>>>> upstream/master
 };
 
 use core::sync::atomic::{AtomicU32 as AtomicUint, Ordering};
@@ -114,7 +105,6 @@ impl Cond {
         let current = self.cur.load(Ordering::Relaxed);
 
         unlock()?;
-<<<<<<< HEAD
 
         let res = crate::sync::futex_wait(&self.cur, current, deadline);
 
@@ -130,16 +120,6 @@ impl Cond {
         }
 
         Ok(())
-=======
-        let futex_r = crate::sync::futex_wait(&self.cur, current, deadline);
-        lock()?;
-
-        match futex_r {
-            super::FutexWaitResult::Waited => Ok(()),
-            super::FutexWaitResult::Stale => Ok(()),
-            super::FutexWaitResult::TimedOut => Err(Errno(ETIMEDOUT)),
-        }
->>>>>>> upstream/master
     }
     pub fn wait(&self, mutex: &RlctMutex) -> Result<(), Errno> {
         self.wait_inner(mutex, None)

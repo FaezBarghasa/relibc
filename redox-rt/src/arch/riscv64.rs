@@ -3,13 +3,9 @@ use core::cell::SyncUnsafeCell;
 use crate::{
     Tcb,
     proc::{FdGuard, FdGuardUpper, ForkArgs, fork_inner},
-<<<<<<< HEAD
     protocol::{ProcCall, RtSigInfo},
     signal::{PROC_CONTROL_STRUCT, PosixStackt, RtSigarea, SigStack, get_sigaltstack, inner_c, Sigcontrol},
     start::{Stack, start_main},
-=======
-    signal::{PosixStackt, RtSigarea, SigStack, get_sigaltstack, inner_c},
->>>>>>> upstream/master
 };
 use core::{mem::offset_of, ptr::NonNull, sync::atomic::Ordering};
 use redox_protocols::protocol::{ProcCall, RtSigInfo};
@@ -655,11 +651,7 @@ pub unsafe fn manually_enter_trampoline() {
         Ordering::Release,
     );
     ctl.saved_archdep_reg.set(0);
-<<<<<<< HEAD
     let ip_location = &ctl.as_ptr().cast::<u8>().add(offset_of!(RtSigarea, control) + offset_of!(Sigcontrol, saved_ip));
-=======
-    let ip_location = &raw const ctl.saved_ip as usize;
->>>>>>> upstream/master
 
     unsafe {
         core::arch::asm!("

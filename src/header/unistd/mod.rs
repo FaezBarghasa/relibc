@@ -136,11 +136,7 @@ pub const _CS_POSIX_V7_LPBIG_OFFBIG_LINTFLAGS: c_int = 1147;
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/fork.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _Fork() -> pid_t {
-<<<<<<< HEAD
     Sys::fork().or_minus_one_errno()
-=======
-    unsafe { Sys::fork() }.or_minus_one_errno()
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/_Exit.html>.
@@ -298,12 +294,7 @@ pub extern "C" fn dup2(fildes: c_int, fildes2: c_int) -> c_int {
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/dup.html>.
-<<<<<<< HEAD
 #[unsafe(no_mangle)]
-=======
-// #[unsafe(no_mangle)]
-#[expect(unused_variables, reason = "function not yet implemented")]
->>>>>>> upstream/master
 pub extern "C" fn dup3(fildes: c_int, fildes2: c_int, flag: c_int) -> c_int {
     Sys::dup3(fildes, fildes2, flag).or_minus_one_errno()
 }
@@ -314,15 +305,9 @@ pub extern "C" fn dup3(fildes: c_int, fildes2: c_int, flag: c_int) -> c_int {
 // The `encrypt()` function was marked obsolescent in the Open Group Base Specifications Issue 8.
 //#[deprecated]
 // #[unsafe(no_mangle)]
-<<<<<<< HEAD
 pub extern "C" fn encrypt(_block: [c_char; 64], _edflag: c_int) {
     platform::ERRNO.set(errno::ENOSYS);
 }
-=======
-//pub extern "C" fn encrypt(block: [c_char; 64], edflag: c_int) {
-//    unimplemented!();
-//}
->>>>>>> upstream/master
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/exec.html>.
 #[unsafe(no_mangle)]
@@ -580,7 +565,6 @@ pub extern "C" fn getegid() -> gid_t {
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/getentropy.html>.
 #[unsafe(no_mangle)]
-<<<<<<< HEAD
 pub unsafe extern "C" fn getentropy(buffer: *mut c_void, length: size_t) -> c_int {
     if length > 256 {
         platform::ERRNO.set(crate::header::errno::EIO);
@@ -599,25 +583,6 @@ pub unsafe extern "C" fn getentropy(buffer: *mut c_void, length: size_t) -> c_in
         Ok(_) => 0,
         Err(_) => -1,
     }
-=======
-pub extern "C" fn getentropy(buffer: *mut c_void, length: size_t) -> c_int {
-    if length
-        > usize::try_from(limits::GETENTROPY_MAX.cast_unsigned())
-            .expect("GETENTROPY_MAX is within usize")
-    {
-        // required by posix, also by linux to guarantee assert satisfied
-        return Err(Errno(EINVAL)).or_minus_one_errno();
-    }
-    Sys::getrandom(
-        unsafe { slice::from_raw_parts_mut(buffer.cast::<u8>(), length) },
-        0,
-    )
-    .map(|s| {
-        assert_eq!(s, length);
-        0
-    })
-    .or_minus_one_errno()
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/geteuid.html>.
@@ -913,7 +878,6 @@ pub extern "C" fn lseek(fildes: c_int, offset: off_t, whence: c_int) -> off_t {
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/nice.html>.
 #[unsafe(no_mangle)]
 pub extern "C" fn nice(incr: c_int) -> c_int {
-<<<<<<< HEAD
     let mut prio = Sys::getpriority(sys_resource::PRIO_PROCESS, 0);
     if let Err(Errno(e)) = prio {
         platform::ERRNO.set(e);
@@ -927,30 +891,10 @@ pub extern "C" fn nice(incr: c_int) -> c_int {
         return -1;
     }
     Sys::getpriority(sys_resource::PRIO_PROCESS, 0).or_minus_one_errno()
-=======
-    let prio = Sys::getpriority(sys_resource::PRIO_PROCESS, 0).or_minus_one_errno();
-    if prio < 0 {
-        return prio;
-    }
-
-    let current_nice = 20 - prio;
-    let new_nice = current_nice.saturating_add(incr).clamp(-20, 19);
-
-    if Sys::setpriority(sys_resource::PRIO_PROCESS, 0, new_nice)
-        .map(|()| 0)
-        .or_minus_one_errno()
-        < 0
-    {
-        return -1;
-    }
-
-    new_nice
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/pause.html>.
 #[unsafe(no_mangle)]
-<<<<<<< HEAD
 pub extern "C" fn pause() -> c_int {
     let mut mask = crate::header::signal::sigset_t::default();
     // Get current mask
@@ -959,13 +903,6 @@ pub extern "C" fn pause() -> c_int {
     }
     // Wait for signal
     unsafe { crate::header::signal::sigsuspend(&mask) }
-=======
-pub unsafe extern "C" fn pause() -> c_int {
-    let mut pset = mem::MaybeUninit::<sigset_t>::uninit();
-    unsafe { sigprocmask(0, ptr::null_mut(), pset.as_mut_ptr()) };
-    let set = unsafe { pset.assume_init() };
-    unsafe { sigsuspend(&raw const set) }
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/pipe.html>.
@@ -1021,7 +958,6 @@ pub unsafe extern "C" fn pipe2(fildes: *mut c_int, flags: c_int) -> c_int {
         .or_minus_one_errno()
 }
 
-<<<<<<< HEAD
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/close.html>.
 // #[unsafe(no_mangle)]
 pub extern "C" fn posix_close(fildes: c_int, flag: c_int) -> c_int {
@@ -1030,16 +966,6 @@ pub extern "C" fn posix_close(fildes: c_int, flag: c_int) -> c_int {
         return -1;
     }
     Sys::close(fildes).map(|()| 0).or_minus_one_errno()
-=======
-/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/posix_close.html>.
-#[unsafe(no_mangle)]
-pub extern "C" fn posix_close(fildes: c_int, _flag: c_int) -> c_int {
-    // Since we do not define `POSIX_CLOSE_RESTART`, this function is
-    // equivalent to `close`. In the future when we move file descriptors
-    // to userspace, it would only make sense to define `POSIX_CLOSE_RESTART`
-    // if `close` is not atomic.
-    close(fildes)
->>>>>>> upstream/master
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/read.html>.

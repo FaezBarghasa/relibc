@@ -1,6 +1,5 @@
 #![no_std]
 #![allow(internal_features)]
-<<<<<<< HEAD
 #![feature(
     asm_const,
     core_intrinsics,
@@ -19,25 +18,12 @@ use core::{
 
 use c_rt::ExpectTlsFree;
 use generic_rt::GenericTcb;
-=======
-#![deny(unsafe_op_in_unsafe_fn)]
-#![feature(core_intrinsics, int_roundings, slice_ptr_get, sync_unsafe_cell)]
-#![forbid(unreachable_patterns)]
-
-use core::cell::UnsafeCell;
-
-use generic_rt::GenericTcb;
-use redox_protocols::protocol::ProcMeta;
->>>>>>> upstream/master
 use syscall::Sigcontrol;
 
 use self::{
     proc::{FdGuard, FdGuardUpper, STATIC_PROC_INFO},
-<<<<<<< HEAD
     protocol::ProcMeta,
     start::Stack,
-=======
->>>>>>> upstream/master
     sync::Mutex,
     sys::FdTbl,
 };
@@ -71,13 +57,10 @@ pub mod proc;
 #[path = "../../src/platform/auxv_defs.rs"]
 pub mod auxv_defs;
 
-<<<<<<< HEAD
 // Local Redox-specific auxv constants (unconditionally compiled)
 mod auxv_constants;
 
 pub mod protocol;
-=======
->>>>>>> upstream/master
 pub mod signal;
 pub mod start;
 pub mod sync;
@@ -147,16 +130,11 @@ pub unsafe fn tcb_activate(tcb: &Tcb) {
 pub unsafe fn tcb_activate(tcb: &Tcb) {
     let mut env = syscall::EnvRegisters::default();
 
-<<<<<<< HEAD
     let file = tcb
         .os_specific
         .thread_fd()
         .dup(b"regs/env")
         .expect_notls("failed to open handle for process registers");
-=======
-    let file_fd = crate::sys::dup_into_upper_raw(tcb.thread_fd().as_raw_fd(), b"regs/env")
-        .expect("failed to open handle for process registers");
->>>>>>> upstream/master
 
     syscall::read(file_fd, &mut env).expect("failed to read gsbase");
 
@@ -175,16 +153,11 @@ pub unsafe fn tcb_activate(tcb: &Tcb) {
 pub unsafe fn tcb_activate(tcb: &Tcb) {
     let mut env = syscall::EnvRegisters::default();
 
-<<<<<<< HEAD
     let file = tcb
         .os_specific
         .thread_fd()
         .dup(b"regs/env")
         .expect_notls("failed to open handle for process registers");
-=======
-    let file_fd = crate::sys::dup_into_upper_raw(tcb.thread_fd().as_raw_fd(), b"regs/env")
-        .expect("failed to open handle for process registers");
->>>>>>> upstream/master
 
     syscall::read(file_fd, &mut env).expect("failed to read fsbase");
 

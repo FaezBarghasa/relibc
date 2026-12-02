@@ -151,21 +151,7 @@ impl Pal for Sys {
         _argv: *const *mut c_char,
         _envp: *const *mut c_char,
     ) -> Result<()> {
-<<<<<<< HEAD
         Err(Error::new(c::ENOSYS))
-=======
-        let empty = b"\0";
-        let empty_ptr = empty.as_ptr().cast::<c_char>();
-        e_raw(syscall!(
-            EXECVEAT,
-            fildes,
-            empty_ptr,
-            argv,
-            envp,
-            AT_EMPTY_PATH
-        ))?;
-        unreachable!()
->>>>>>> upstream/master
     }
 
     fn exit(status: c_int) -> ! {

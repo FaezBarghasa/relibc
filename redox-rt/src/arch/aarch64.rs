@@ -5,13 +5,9 @@ use syscall::{data::*, error::*};
 use crate::{
     Tcb,
     proc::{FdGuard, FdGuardUpper, ForkArgs, fork_inner},
-<<<<<<< HEAD
     protocol::{ProcCall, RtSigInfo},
     signal::{PROC_CONTROL_STRUCT, PosixStackt, RtSigarea, SigStack, get_sigaltstack, inner_c, Sigcontrol},
     start::{Stack, start_main},
-=======
-    signal::{PosixStackt, RtSigarea, SigStack, inner_c},
->>>>>>> upstream/master
 };
 use redox_protocols::protocol::{ProcCall, RtSigInfo};
 
@@ -528,11 +524,7 @@ pub unsafe fn manually_enter_trampoline() {
     let ctl = unsafe { &Tcb::current().unwrap().os_specific.control };
 
     ctl.saved_archdep_reg.set(0);
-<<<<<<< HEAD
     let ip_location = &ctl.as_ptr().cast::<u8>().add(offset_of!(RtSigarea, control) + offset_of!(Sigcontrol, saved_ip));
-=======
-    let ip_location = &raw const ctl.saved_ip as usize;
->>>>>>> upstream/master
 
     unsafe {
         core::arch::asm!("
@@ -552,7 +544,6 @@ unsafe extern "C" {
     fn __relibc_internal_sigentry_crit_third();
 }
 
-<<<<<<< HEAD
 pub unsafe fn arch_pre(stack: &mut SigStack, area: &mut SigArea) -> PosixStackt {
     if stack.regs.pc == __relibc_internal_sigentry_crit_first as usize {
         let sp = stack.regs.x18;
@@ -580,14 +571,6 @@ pub unsafe fn arch_pre(stack: &mut SigStack, area: &mut SigArea) -> PosixStackt 
         stack.regs.x6 = area.tmp_x5_x6[1];
         stack.regs.pc = ctl.saved_ip.get();
         stack.regs.x0 = ctl.saved_archdep_reg.get();
-=======
-#[expect(unused_variables, reason = "function not yet fully implemented")]
-pub unsafe fn arch_pre(stack: &mut SigStack, os: &mut SigArea) -> PosixStackt {
-    PosixStackt {
-        sp: core::ptr::null_mut(), // TODO
-        size: 0,                   // TODO
-        flags: 0,                  // TODO
->>>>>>> upstream/master
     }
 
     get_sigaltstack(area, stack.regs.sp).into()

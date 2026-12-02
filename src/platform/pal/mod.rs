@@ -87,12 +87,8 @@ pub trait Pal {
     /// Platform implementation of [`dup2()`](crate::header::unistd::dup2) from [`unistd.h`](crate::header::unistd).
     fn dup2(fildes: c_int, fildes2: c_int) -> Result<c_int>;
 
-<<<<<<< HEAD
     fn dup3(fildes: c_int, fildes2: c_int, flags: c_int) -> Result<c_int>;
 
-=======
-    /// Platform implementation of [`execve()`](crate::header::unistd::execve) from [`unistd.h`](crate::header::unistd).
->>>>>>> upstream/master
     unsafe fn execve(path: CStr, argv: *const *mut c_char, envp: *const *mut c_char) -> Result<()>;
 
     /// Platform implementation of [`fexecve()`](crate::header::unistd::fexecve) from [`unistd.h`](crate::header::unistd).

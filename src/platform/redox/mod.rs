@@ -245,7 +245,6 @@ impl Pal for Sys {
     }
 
     fn close(fd: c_int) -> Result<()> {
-<<<<<<< HEAD
         if crate::header::sys_sync::ntsync_close(fd) {
             return Ok(());
         }
@@ -255,11 +254,6 @@ impl Pal for Sys {
 
     fn dup(fd: c_int) -> Result<c_int> {
         Ok(syscall::dup(fd as usize, &[])? as c_int)
-=======
-        let r = redox_rt::sys::close(fd as usize).map(|_| ());
-        trace_log!("close({fd}) = {:?}", r);
-        r.map_err(Errno::from)
->>>>>>> upstream/master
     }
 
     fn dup2(fd1: c_int, fd2: c_int) -> Result<c_int> {
@@ -982,28 +976,10 @@ impl Pal for Sys {
     }
 
     unsafe fn msync(addr: *mut c_void, len: usize, flags: c_int) -> Result<()> {
-<<<<<<< HEAD
         let Some(_len) = round_up_to_page_size(len) else {
             return Err(Errno(ENOMEM));
         };
         Ok(())
-=======
-        todo_skip!(
-            0,
-            "msync({:p}, 0x{:x}, 0x{:x}): not implemented",
-            addr,
-            len,
-            flags
-        );
-        Err(Errno(ENOSYS))
-        /* TODO
-        syscall::msync(
-            addr as usize,
-            round_up_to_page_size(len),
-            flags
-        )?;
-        */
->>>>>>> upstream/master
     }
 
     #[expect(unused_variables, reason = "Redox never swaps")]
@@ -1170,7 +1146,6 @@ impl Pal for Sys {
         os_specific: &mut OsSpecific,
     ) -> Result<crate::pthread::OsTid> {
         let _guard = CLONE_LOCK.read();
-<<<<<<< HEAD
         let new_tcb = unsafe { &mut *(*stack.add(3) as *mut crate::ld_so::tcb::Tcb) };
         let new_stack_base = new_tcb.pthread.stack_base;
         let new_stack_size = new_tcb.pthread.stack_size;
@@ -1186,9 +1161,6 @@ impl Pal for Sys {
             new_dtv.cast(),
             new_dtv_len,
         );
-=======
-        let res = unsafe { redox_rt::thread::rlct_clone_impl(stack, os_specific) };
->>>>>>> upstream/master
 
         res.map(|thread_fd| crate::pthread::OsTid { thread_fd })
             .map_err(|error| Errno(error.errno))
@@ -1279,7 +1251,6 @@ impl Pal for Sys {
             return Err(Errno(EOPNOTSUPP));
         }
 
-<<<<<<< HEAD
         let new_path = new_path.to_str().map_err(|_| Errno(EINVAL))?;
         let target = openat2_path(new_dir, new_path, 0)?;
         if flags & RENAME_NOREPLACE != 0 {
@@ -1289,12 +1260,6 @@ impl Pal for Sys {
                 return Err(Errno(EEXIST));
             }
         }
-=======
-        let oldpath = RedoxStr::new_from_c(old_path.to_cstr()).ok_or(Error::new(EINVAL))?;
-        let newpath = RedoxStr::new_from_c(new_path.to_cstr()).ok_or(Error::new(EINVAL))?;
-        let (old_dfd, old_target) = path::resolve_open_to_dir(old_dir, &oldpath)?;
-        let (new_dfd, new_target) = path::resolve_open_to_dir(new_dir, &newpath)?;
->>>>>>> upstream/master
 
         let r = redox_rt::sys::frenameat(
             old_dfd.as_raw_fd(),
@@ -2042,45 +2007,6 @@ impl Pal for Sys {
     }
 
     unsafe fn exit_thread(stack_base: *mut (), stack_size: usize) -> ! {
-<<<<<<< HEAD
         redox_rt::thread::exit_this_thread()
-=======
-        unsafe { redox_rt::thread::exit_this_thread(stack_base, stack_size) }
-    }
-}
-
-impl Sys {
-    #[expect(unused_variables, reason = "unfinished implementation")]
-    fn relative_to_absolute_foffset(
-        fd: usize,
-        whence: c_short,
-        start: off_t,
-        len: off_t,
-    ) -> Result<(off_t, off_t)> {
-        // let file_off = Self::lseek(fd, 0, SEEK_SET)?;
-        match i32::from(whence) {
-            SEEK_SET => {
-                let (start, len) = if len < 0 {
-                    (start + len, -len)
-                } else {
-                    (start, len)
-                };
-
-                if start < 0 {
-                    return Err(Errno(EINVAL));
-                }
-
-                assert!(len >= 0);
-                Ok((start, len))
-            }
-            // FIXME: andypython: SEEK_CUR, SEEK_END
-            _ => {
-                log::warn!(
-                    "Sys::relative_to_absolute_foffset: whence={whence} not yet implemented"
-                );
-                Ok((0, 0))
-            }
-        }
->>>>>>> upstream/master
     }
 }

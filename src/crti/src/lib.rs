@@ -1,6 +1,5 @@
 #![no_std]
 
-<<<<<<< HEAD
 use core::arch::global_asm;
 
 #[cfg(target_arch = "x86")]
@@ -83,6 +82,3 @@ extern "C" fn relibc_panic(_pi: &::core::panic::PanicInfo) -> ! {
 pub unsafe fn rust_begin_unwind(pi: &::core::panic::PanicInfo) -> ! {
     relibc_panic(pi)
 }
-=======
-// we don't support _init/_fini functions, only init/fini arrays
->>>>>>> upstream/master

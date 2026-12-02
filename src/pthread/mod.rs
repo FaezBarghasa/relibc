@@ -444,18 +444,11 @@ pub fn get_cpu_clkid(thread: &Pthread) -> Result<clockid_t, Errno> {
     // TODO
     Err(Errno(ENOENT))
 }
-<<<<<<< HEAD
 pub fn get_sched_param(_thread: &Pthread) -> Result<(clockid_t, sched_param), Errno> {
     Ok((
         crate::header::sched::SCHED_OTHER,
         sched_param { sched_priority: 0 },
     ))
-=======
-#[expect(unused_variables, reason = "function not yet fully implemented")]
-pub fn get_sched_param(thread: &Pthread) -> Result<(clockid_t, sched_param), Errno> {
-    // TODO should be possible to return sched_param
-    Err(Errno(ENOSYS))
->>>>>>> upstream/master
 }
 
 // TODO: Hash map?

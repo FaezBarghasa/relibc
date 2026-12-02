@@ -9,20 +9,10 @@ description = "Libc-independent runtime for Redox"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-<<<<<<< HEAD
 bitflags = "2"
 goblin = { version = "0.7", default-features = false, features = ["elf32", "elf64", "endian_fd"] }
 plain = "0.2"
 syscall = { package = "redox_syscall", version = "0.5.13" }
-=======
-bitflags.workspace = true
-goblin = { version = "0.10", default-features = false, features = ["elf32", "elf64", "endian_fd"] }
-plain.workspace = true
-ioslice.workspace = true
-redox_syscall.workspace = true
-redox-path.workspace = true
-redox_protocols.workspace = true
->>>>>>> upstream/master
 
 generic-rt = { path = "../generic-rt", features = ["expect-tls-free"] }
 c-rt-dep = { package = "c-rt", path = "../c-rt", optional = true }
@@ -31,10 +21,3 @@ c-rt-dep = { package = "c-rt", path = "../c-rt", optional = true }
 c-rt = ["dep:c-rt-dep", "expect-tls-free"]
 expect-tls-free = []
 proc = []
-<<<<<<< HEAD
-=======
-default = ["proc"]
-
-[lints]
-workspace = true
->>>>>>> upstream/master

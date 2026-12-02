@@ -84,7 +84,6 @@ pub unsafe extern "C" fn redox_event_queue_get_events_v1(
     _timeout: *const timespec,
     _sigset: *const sigset_t,
 ) -> RawResult {
-<<<<<<< HEAD
     Error::mux((|| -> Result<usize> {
         if flags != 0 || buf_count == 0 {
             return Err(Error::new(EINVAL));
@@ -104,14 +103,6 @@ pub unsafe extern "C" fn redox_event_queue_get_events_v1(
 
         Ok(1)
     })())
-=======
-    Error::mux(queue_get_events(
-        queue,
-        unsafe { Out::nonnull(buf) },
-        buf_count,
-        flags,
-    ))
->>>>>>> upstream/master
 }
 
 #[unsafe(no_mangle)]
@@ -121,7 +112,6 @@ pub unsafe extern "C" fn redox_event_queue_ctl_v1(
     flags: u32,
     user_data: usize,
 ) -> RawResult {
-<<<<<<< HEAD
     Error::mux((|| -> Result<usize> {
         let res = syscall::write(
             queue,
@@ -142,9 +132,6 @@ pub unsafe extern "C" fn redox_event_queue_ctl_v1(
         );
         Ok(0)
     })())
-=======
-    Error::mux(queue_ctl(queue, fd, flags, user_data))
->>>>>>> upstream/master
 }
 
 #[unsafe(no_mangle)]
