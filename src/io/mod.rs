@@ -578,8 +578,15 @@ pub trait Read {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize>;
 
     fn read_out(&mut self, mut out: Out<[u8]>) -> Result<usize> {
-        // XXX: Technically incorrect but hopefully not UB
-        let slice: &mut [u8] = unsafe { &mut *out.as_mut_ptr() };
+        // `Out` may point at uninitialized memory. Forming a `&mut [u8]` over
+        // uninitialized bytes is undefined behaviour, so zero the buffer first,
+        // which matches the default zeroing `Initializer` contract.
+        let len = out.len();
+        let ptr = out.as_mut_ptr();
+        // SAFETY: `ptr` is valid for `len` bytes for the lifetime of `out`.
+        unsafe { core::ptr::write_bytes(ptr.cast::<u8>(), 0, len) };
+        // SAFETY: all `len` bytes are now initialized, and `ptr` is valid for them.
+        let slice: &mut [u8] = unsafe { &mut *ptr };
         self.read(slice)
     }
 

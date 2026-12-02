@@ -10,7 +10,10 @@ pub struct user_regs_struct {
 
 #[repr(C)]
 pub struct user_fpsimd_struct {
-    pub vregs: [c_double; 32], // BUG: rust doesn't have f128 which is equivalent for long double
+    // AArch64 SIMD registers Q0-Q31 are 128 bits wide. Linux defines them as
+    // `__uint128_t` in `struct user_fpsimd_state`; using `f64` here would halve
+    // the struct size and corrupt ptrace register transfers.
+    pub vregs: [u128; 32],
     pub fpsr: c_uint,
     pub fpcr: c_uint,
 }

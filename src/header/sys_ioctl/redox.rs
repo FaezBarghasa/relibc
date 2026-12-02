@@ -38,24 +38,53 @@ pub const TIOCGPTLCK: c_ulong = 0x8004_5439;
 
 pub const SIOCATMARK: c_ulong = 0x8905;
 
-// TODO: some of the structs passed as T have padding bytes, so casting to a byte slice is UB
+/// Marker trait for `#[repr(C)]` ioctl argument types that may be copied to or
+/// from the kernel as raw bytes.
+///
+/// # Safety
+///
+/// Implementors must contain no padding bytes, so that viewing a value of the
+/// type as a byte slice never observes uninitialized memory. The `const`
+/// assertions next to each implementation check this against the expected
+/// field layout.
+unsafe trait IoctlBytes {}
 
-fn dup_read<T>(fd: c_int, name: &str, t: &mut T) -> syscall::Result<usize> {
+// `c_int` and `pid_t` are the same primitive type, so a single implementation
+// covers both.
+unsafe impl IoctlBytes for c_int {}
+unsafe impl IoctlBytes for winsize {}
+unsafe impl IoctlBytes for termios::termios {}
+
+const _: () = assert!(
+    mem::size_of::<winsize>() == 4 * mem::size_of::<c_ushort>(),
+    "winsize must not contain padding bytes"
+);
+const _: () = assert!(
+    mem::size_of::<termios::termios>()
+        == 4 * mem::size_of::<termios::tcflag_t>()
+            + termios::NCCS * mem::size_of::<termios::cc_t>(),
+    "termios must not contain padding bytes"
+);
+
+fn dup_read<T: IoctlBytes>(fd: c_int, name: &str, t: &mut T) -> syscall::Result<usize> {
     let dup = FdGuard::new(syscall::dup(fd as usize, name.as_bytes())?);
 
     let size = mem::size_of::<T>();
 
+    // SAFETY: `T: IoctlBytes` guarantees there is no padding, so every byte in
+    // the value is initialized and the slice is sound.
     let bytes = dup.read(unsafe { slice::from_raw_parts_mut(t as *mut T as *mut u8, size) })?;
 
     Ok(bytes / size)
 }
 
-// FIXME: unsound
-fn dup_write<T>(fd: c_int, name: &str, t: &T) -> Result<usize> {
+fn dup_write<T: IoctlBytes>(fd: c_int, name: &str, t: &T) -> Result<usize> {
     let dup = FdGuard::new(syscall::dup(fd as usize, name.as_bytes())?);
 
     let size = mem::size_of::<T>();
 
+    // SAFETY: `T: IoctlBytes` guarantees there is no padding, so reading every
+    // byte of the value as a `u8` is sound.
     let bytes = dup.write(unsafe { slice::from_raw_parts(t as *const T as *const u8, size) })?;
 
     Ok(bytes / size)
