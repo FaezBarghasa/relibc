@@ -3,24 +3,25 @@
 //! * <https://www.akkadia.org/drepper/dsohowto.pdf>
 
 use object::{
-    elf,
+    NativeEndian, Object, StringTable, SymbolIndex, U32, elf,
     read::elf::{
-        Dyn as _, FileHeader as _, GnuHashTable, HashTable as SysVHashTable, ProgramHeader as _,
-        Rel as _, Rela as _, SectionTable, Sym as _, SymbolTable, Version, VersionTable,
+        Dyn as _, GnuHashTable, HashTable as SysVHashTable, ProgramHeader as _, Rel as _,
+        Rela as _, Sym as _, Version, VersionTable,
     },
-    NativeEndian, Object, SectionIndex, StringTable, SymbolIndex,
 };
 
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use super::tcb::Tcb;
 use super::{
-    debug::{RTLDDebug, _r_debug},
-    linker::{Resolve, Scope, Symbol, __plt_resolve_trampoline, GLOBAL_SCOPE},
+    debug::_r_debug,
+    linker::{__plt_resolve_trampoline, GLOBAL_SCOPE, Resolve, Scope, Symbol},
     tcb::Master,
 };
 use crate::{
-    header::sys_mman,
-    platform::{types::c_void, Pal, Sys},
+    c_str::CStr,
+    header::{dl_tls::__tls_get_addr, sys_mman},
+    ld_so::debug::LinkMapGuard,
+    platform::{Pal, Sys, types::c_void},
 };
 use alloc::{
     boxed::Box,
@@ -29,11 +30,8 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-#[cfg(target_pointer_width = "32")]
-type match_elf = elf::FileHeader32<NativeEndian>;
-#[cfg(target_pointer_width = "64")]
-type match_elf = elf::FileHeader64<NativeEndian>;
-
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+use core::mem::offset_of;
 use core::{
     ffi::c_char,
     mem::size_of,
@@ -48,25 +46,29 @@ pub type Relr = usize;
 
 #[cfg(target_pointer_width = "32")]
 mod shim {
-    use object::{elf::*, read::elf::ElfFile32, NativeEndian};
-    pub type Dyn = Dyn32<NativeEndian>;
-    pub type Rel = Rel32<NativeEndian>;
-    pub type Rela = Rela32<NativeEndian>;
-    pub type Sym = Sym32<NativeEndian>;
-    pub type FileHeader = FileHeader32<NativeEndian>;
-    pub type ProgramHeader = ProgramHeader32<NativeEndian>;
+    use object::{NativeEndian, elf, read::elf::ElfFile32};
+    pub type Dyn = elf::Dyn32<NativeEndian>;
+    pub type Rel = elf::Rel32<NativeEndian>;
+    pub type Rela = elf::Rela32<NativeEndian>;
+    pub type Sym = elf::Sym32<NativeEndian>;
+    pub type FileHeader = elf::FileHeader32<NativeEndian>;
+    pub type ProgramHeader = elf::ProgramHeader32<NativeEndian>;
+    pub type GnuHashHeader = elf::GnuHashHeader<NativeEndian>;
+    pub type SysVHashHeader = elf::HashHeader<NativeEndian>;
     pub type ElfFile<'a> = ElfFile32<'a, NativeEndian>;
 }
 
 #[cfg(target_pointer_width = "64")]
 mod shim {
-    use object::{elf::*, read::elf::ElfFile64, NativeEndian};
-    pub type Dyn = Dyn64<NativeEndian>;
-    pub type Rel = Rel64<NativeEndian>;
-    pub type Rela = Rela64<NativeEndian>;
-    pub type Sym = Sym64<NativeEndian>;
-    pub type FileHeader = FileHeader64<NativeEndian>;
-    pub type ProgramHeader = ProgramHeader64<NativeEndian>;
+    use object::{NativeEndian, elf, read::elf::ElfFile64};
+    pub type Dyn = elf::Dyn64<NativeEndian>;
+    pub type Rel = elf::Rel64<NativeEndian>;
+    pub type Rela = elf::Rela64<NativeEndian>;
+    pub type Sym = elf::Sym64<NativeEndian>;
+    pub type FileHeader = elf::FileHeader64<NativeEndian>;
+    pub type ProgramHeader = elf::ProgramHeader64<NativeEndian>;
+    pub type GnuHashHeader = elf::GnuHashHeader<NativeEndian>;
+    pub type SysVHashHeader = elf::HashHeader<NativeEndian>;
     pub type ElfFile<'a> = ElfFile64<'a, NativeEndian>;
 }
 
@@ -81,14 +83,8 @@ pub const DT_RELRENT: u32 = 37;
 pub const STN_UNDEF: SymbolIndex = SymbolIndex(0);
 
 enum HashTable<'a> {
-    Gnu(
-        GnuHashTable<'a, FileHeader>,
-        SymbolTable<'a, FileHeader, &'a [u8]>,
-    ),
-    Sysv(
-        SysVHashTable<'a, FileHeader>,
-        SymbolTable<'a, FileHeader, &'a [u8]>,
-    ),
+    Gnu(GnuHashTable<'a, FileHeader>),
+    Sysv(SysVHashTable<'a, FileHeader>),
 }
 
 impl<'a> HashTable<'a> {
@@ -98,34 +94,48 @@ impl<'a> HashTable<'a> {
         &self,
         name: &str,
         version: Option<&Version<'_>>,
+        symbols: &'a [Sym],
+        strings: StringTable<'a>,
         versions: &VersionTable<'a, FileHeader>,
     ) -> Option<(SymbolIndex, &'a Sym)> {
         let name = name.as_bytes();
 
         match self {
-            Self::Gnu(hash_table, symbols) => {
+            Self::Gnu(hash_table) => {
                 let hash = elf::gnu_hash(name);
-                hash_table
-                    .find(NativeEndian, name, hash, version, symbols, versions)
-                    .map(|(idx, sym)| (SymbolIndex(idx), sym))
+                hash_table.find(
+                    NativeEndian,
+                    name,
+                    hash,
+                    version,
+                    symbols,
+                    strings,
+                    versions,
+                )
             }
 
-            Self::Sysv(hash_table, symbols) => {
+            Self::Sysv(hash_table) => {
                 let hash = elf::hash(name);
-                hash_table
-                    .find(NativeEndian, name, hash, version, symbols, versions)
-                    .map(|(idx, sym)| (SymbolIndex(idx), sym))
+                hash_table.find(
+                    NativeEndian,
+                    name,
+                    hash,
+                    version,
+                    symbols,
+                    strings,
+                    versions,
+                )
             }
         }
     }
 
     fn symbol_table_length(&self) -> usize {
         match self {
-            Self::Gnu(hash_table, _) => hash_table
+            Self::Gnu(hash_table) => hash_table
                 .symbol_table_length(NativeEndian)
                 .expect("empty GNU symbol hash table")
                 as usize,
-            Self::Sysv(hash_table, _) => hash_table.symbol_table_length() as usize,
+            Self::Sysv(hash_table) => hash_table.symbol_table_length() as usize,
         }
     }
 }
@@ -142,7 +152,6 @@ pub(super) struct Dynamic<'data> {
     soname: Option<&'data str>,
     init_array: &'data [unsafe extern "C" fn()],
     fini_array: &'data [unsafe extern "C" fn()],
-    fini: Option<unsafe extern "C" fn()>,
     rela: &'data [Rela],
     relr: &'data [Relr],
     rel: &'data [Rel],
@@ -376,7 +385,6 @@ pub struct DSO {
     pub phnum: usize,
 
     pub(super) dynamic: Dynamic<'static>,
-    symbol_map: Blake3SymbolMap,
 
     pub scope: spin::Once<Scope>,
     /// Position Independent Executable.
@@ -491,9 +499,12 @@ impl DSO {
             usize::try_from(elf.entry()).expect("always within bounds")
         };
 
-        let symbol_map = Blake3SymbolMap::new(dynamic.symbols, &dynamic);
+        use object::read::elf::FileHeader;
+        let phoff = elf.elf_header().e_phoff(object::NativeEndian) as usize;
+        let phnum = elf.elf_header().e_phnum(object::NativeEndian) as usize;
+        let phdrs_ptr = unsafe { mmap.as_ptr().add(phoff) }.cast();
 
-        let dso = DSO {
+        let mut dso = DSO {
             name,
             path_c,
             id,
@@ -516,19 +527,17 @@ impl DSO {
 
             pie: is_pie_enabled(&elf),
             dynamic,
-            symbol_map,
             scope: spin::Once::new(),
             is_ready: AtomicBool::new(false),
             is_resolved_now: AtomicBool::new(false),
             is_me: false,
         };
 
-        Ok((dso, tcb_master, {
-            let ph_num = elf.raw_header().e_phnum(elf.endian());
-            let ph_off = elf.raw_header().e_phoff(elf.endian());
-            let ph_ptr = unsafe { data.as_ptr().add(ph_off as usize) as *const ProgramHeader };
-            unsafe { slice::from_raw_parts(ph_ptr, ph_num as usize).to_vec() }
-        }))
+        if load_symbols {
+            dso.mmap_symbols = dso.map_debug_symbols(&elf, data);
+        }
+
+        Ok((dso, tcb_master, elf.elf_program_headers().to_vec()))
     }
 
     #[inline]
@@ -558,8 +567,13 @@ impl DSO {
     }
 
     pub fn get_sym<'a>(&self, name: &'a str) -> Option<(Symbol<'a>, SymbolBinding)> {
-        let sym_idx = self.symbol_map.get(name, &self.dynamic)?;
-        let sym = self.dynamic.symbol(sym_idx)?;
+        let (_, sym) = self.dynamic.hash_table.find(
+            name,
+            None,
+            self.dynamic.symbols,
+            self.dynamic.dynstrtab,
+            &VersionTable::default(),
+        )?;
 
         if sym.st_shndx(NativeEndian) == elf::SHN_UNDEF {
             return None;
@@ -641,9 +655,6 @@ impl DSO {
         for f in self.dynamic.fini_array.iter().rev() {
             unsafe { f() }
         }
-        if let Some(f) = self.dynamic.fini {
-            unsafe { f() }
-        }
     }
 
     pub fn is_in_range(&self, addr: usize) -> bool {
@@ -679,15 +690,18 @@ impl DSO {
         // Calculate virtual memory bounds
         let bounds = {
             let mut bounds_opt: Option<(usize, usize)> = None;
-            for ph in elf
-                .raw_header()
-                .program_headers(elf.endian(), data)
-                .expect("invalid ph")
-            {
-                let voff = ph.p_vaddr(endian) % ph.p_align(endian);
-                let vaddr = (ph.p_vaddr(endian) - voff) as usize;
-                let vsize = ((ph.p_memsz(endian) + voff) as usize)
-                    .next_multiple_of(ph.p_align(endian) as usize);
+            for ph in elf.elf_program_headers() {
+                let align = ph.p_align(endian);
+                if align == 0 {
+                    // clang generated PT_GNU_STACK with 0 align
+                    continue;
+                }
+                let voff = ph.p_vaddr(endian) % align;
+                let vaddr =
+                    usize::try_from(ph.p_vaddr(endian) - voff).expect("always within bounds");
+                let vsize = (usize::try_from(ph.p_memsz(endian) + voff)
+                    .expect("always within bounds"))
+                .next_multiple_of(usize::try_from(align).expect("always within bounds"));
 
                 match ph.p_type(endian) {
                     elf::PT_DYNAMIC => {
@@ -766,11 +780,7 @@ impl DSO {
 
         // Copy data
         let mut dynamic = None;
-        for ph in elf
-            .raw_header()
-            .program_headers(elf.endian(), data)
-            .expect("invalid ph")
-        {
+        for ph in elf.elf_program_headers() {
             match ph.p_type(endian) {
                 elf::PT_LOAD => {
                     if skip_load_segment_copy {
@@ -1002,8 +1012,7 @@ impl DSO {
         let mut needed = vec![];
         let mut jmprel = None;
         let mut soname = None;
-        let mut gnu_hash = None;
-        let mut sysv_hash = None;
+        let mut hash_table = None;
         let mut explicit_addend = None;
         let mut pltrelsz = None;
         let mut debug = None;
@@ -1013,7 +1022,6 @@ impl DSO {
         let (mut strtab_offset, mut strtab_size) = (None, None);
         let (mut init_array_ptr, mut init_array_len) = (None, None);
         let (mut fini_array_ptr, mut fini_array_len) = (None, None);
-        let mut fini = None;
         let (mut rela_offset, mut rela_len) = (None, None);
 
         for (i, entry) in entries.iter().enumerate() {
@@ -1030,15 +1038,71 @@ impl DSO {
                 elf::DT_DEBUG => debug = Some(i),
 
                 elf::DT_GNU_HASH => {
-                    let value = GnuHashTable::parse(NativeEndian, &mmap[relative_idx..])?;
-                    gnu_hash = Some(value);
+                    let header = unsafe { ptr.cast::<GnuHashHeader>().as_ref() }.unwrap();
+                    let bloom_count = header.bloom_count.get(NativeEndian) as usize;
+                    let bucket_count = header.bucket_count.get(NativeEndian) as usize;
+                    let symbol_base = header.symbol_base.get(NativeEndian);
+
+                    let bloom_size = bloom_count * size_of::<usize>();
+                    let mut ptr = unsafe { ptr.byte_add(size_of::<GnuHashHeader>()) };
+
+                    let bloom_filters = unsafe { slice::from_raw_parts(ptr, bloom_size) };
+                    unsafe { ptr = ptr.byte_add(bloom_size) };
+
+                    let buckets = unsafe {
+                        slice::from_raw_parts(ptr.cast::<U32<NativeEndian>>(), bucket_count)
+                    };
+                    unsafe { ptr = ptr.byte_add(bucket_count * size_of::<u32>()) };
+
+                    let mut max_symbol = 0;
+                    for bucket in buckets {
+                        let bucket = bucket.get(NativeEndian);
+                        if max_symbol < bucket {
+                            max_symbol = bucket;
+                        }
+                    }
+
+                    assert_ne!(max_symbol, 0);
+                    let chains_ptr = ptr.cast::<u32>();
+                    let mut i = max_symbol - symbol_base;
+
+                    while unsafe { chains_ptr.add(i as usize).read() & 1 == 0 } {
+                        i += 1;
+                    }
+
+                    let values = unsafe {
+                        slice::from_raw_parts(ptr.cast::<U32<NativeEndian>>(), i as usize + 1)
+                    };
+
+                    let table = GnuHashTable {
+                        symbol_base,
+                        bloom_shift: header.bloom_shift.get(NativeEndian),
+                        bloom_filters,
+                        buckets,
+                        values,
+                    };
+
+                    hash_table = Some(HashTable::Gnu(table));
                 }
 
                 // XXX: Both GNU_HASH and HASH may be present, we give priority
                 // to GNU_HASH as it is significantly faster.
-                elf::DT_HASH if gnu_hash.is_none() => {
-                    let value = SysVHashTable::parse(NativeEndian, &mmap[relative_idx..])?;
-                    sysv_hash = Some(value);
+                elf::DT_HASH if hash_table.is_none() => {
+                    let header = unsafe { ptr.cast::<SysVHashHeader>().as_ref() }.unwrap();
+                    let bucket_count = header.bucket_count.get(NativeEndian) as usize;
+                    let chain_count = header.chain_count.get(NativeEndian) as usize;
+
+                    let mut ptr = unsafe {
+                        ptr.byte_add(size_of::<SysVHashHeader>())
+                            .cast::<U32<NativeEndian>>()
+                    };
+
+                    let buckets = unsafe { slice::from_raw_parts(ptr, bucket_count) };
+                    unsafe { ptr = ptr.add(bucket_count) };
+                    let chains = unsafe { slice::from_raw_parts(ptr, chain_count) };
+
+                    let table = SysVHashTable { buckets, chains };
+                    hash_table = Some(HashTable::Sysv(table));
                 }
 
                 elf::DT_PLTGOT => {
@@ -1088,9 +1152,7 @@ impl DSO {
                 elf::DT_FINI_ARRAY if val != 0 => fini_array_ptr = Some(ptr.cast::<InitFn>()),
                 elf::DT_FINI_ARRAYSZ => fini_array_len = Some(val_usize / size_of::<InitFn>()),
 
-                elf::DT_FINI if val != 0 => fini = Some(unsafe { core::mem::transmute(ptr) }),
-
-                elf::DT_SYMTAB => symtab_ptr = Some(ptr as *const Sym),
+                elf::DT_SYMTAB => symtab_ptr = Some(ptr.cast::<Sym>()),
                 elf::DT_SYMENT => {
                     assert_eq!(val_usize, size_of::<Sym>());
                 }
@@ -1159,69 +1221,18 @@ impl DSO {
 
         let jmprel = jmprel.unwrap_or_default();
 
-        // Estimate symbol table length.
-        // We need to construct SymbolTable to pass to HashTable, but SymbolTable needs size.
-        // We'll use a safe upper bound provided by the file size or section headers if available,
-        // but here we are in a segment iterator.
-        // For now, let's use a dummy length if we can't determine it, or trust `sysv_hash.nchain` if available.
-        // `GnuHashTable` is harder.
-
-        let nchain = if let Some(sysv) = &sysv_hash {
-            unsafe {
-                let ptr = (sysv as *const _ as *const u32).add(1);
-                *ptr as usize
+        // Some linkers (e.g. GNU ld on RISC-V) make DT_RELA/DT_RELASZ also cover
+        // `.rela.plt`. Those entries are processed through DT_JMPREL, so exclude
+        // them here, as glibc does.
+        if let (Some(rela_ptr), Some(len)) = (rela_offset, rela_len.as_mut())
+            && jmprel != 0
+        {
+            let start = rela_ptr as usize;
+            let end = start + *len * size_of::<Rela>();
+            if (start..end).contains(&jmprel) {
+                *len = (jmprel - start) / size_of::<Rela>();
             }
-        } else {
-            0
-        };
-
-        let symtab_len = if nchain > 0 {
-            nchain
-        } else {
-            // For GNU hash, we can't easily know total symbols without walking it?
-            // Actually, the chain is implicit.
-            // Let's assume the symtab entry size (DT_SYMENT) allows us to calculate max symbols from file end?
-            // `symtab_ptr` is known.
-            if let Some(ptr) = symtab_ptr {
-                let start = ptr as usize;
-                let end = mmap.as_ptr() as usize + mmap.len();
-                (end - start) / size_of::<Sym>()
-            } else {
-                0
-            }
-        };
-
-        let symbols_slice = unsafe { get_array(symtab_ptr, Some(symtab_len)) };
-        // We need 'static lifetime for now? No, 'a.
-        // But `parse_dynamic` returns `Dynamic<'a>`.
-        // `symbols` field in `Dynamic` is `&'a [Sym]`.
-
-        // Wait, `SymbolTable` holds `&'a [Sym]`.
-        let symbols_data = unsafe {
-            slice::from_raw_parts(
-                symbols_slice.as_ptr() as *const u8,
-                size_of_val(symbols_slice),
-            )
-        };
-        let dummy_sections: SectionTable<match_elf> = unsafe { core::mem::zeroed() };
-        let dummy_section: <match_elf as object::read::elf::FileHeader>::SectionHeader =
-            unsafe { core::mem::zeroed() };
-        let symtab = SymbolTable::parse(
-            NativeEndian,
-            symbols_data,
-            &dummy_sections,
-            SectionIndex(0),
-            &dummy_section,
-        )
-        .unwrap();
-
-        let hash_table = if let Some(gnu) = gnu_hash {
-            HashTable::Gnu(gnu, symtab)
-        } else if let Some(sysv) = sysv_hash {
-            HashTable::Sysv(sysv, symtab)
-        } else {
-            panic!("either DT_GNU_HASH and/or DT_HASH must be present");
-        };
+        }
 
         let init_array = unsafe { get_array(init_array_ptr, init_array_len) };
         let fini_array = unsafe { get_array(fini_array_ptr, fini_array_len) };
@@ -1241,7 +1252,6 @@ impl DSO {
                 dynstrtab,
                 init_array,
                 fini_array,
-                fini,
                 rela,
                 rel,
                 relr,
@@ -1415,7 +1425,10 @@ impl DSO {
                 // SAFETY: Both the source and destination have the same size.
                 ptr::copy_nonoverlapping(sym.as_ptr() as *const u8, ptr, sym.size);
             },
-            _ => {},
+            RelocationKind::TLSDESC => {
+                self.do_tlsdesc_reloc(reloc, ptr.cast::<usize>(), global_scope)
+            }
+            _ => unimplemented!("relocation type {:?}", reloc.kind),
         }
 
         Ok(())
@@ -1505,7 +1518,11 @@ impl DSO {
                 }
 
                 _ => {
-                    // Safe fallback for unhandled relocation types
+                    unimplemented!(
+                        "relocation type {:?} with resolve {:?}",
+                        reloc.kind,
+                        resolve
+                    )
                 }
             }
         }
@@ -1603,7 +1620,7 @@ impl Drop for DSO {
 }
 
 fn is_pie_enabled(elf: &ElfFile) -> bool {
-    elf.raw_header().e_type.get(elf.endian()) == elf::ET_DYN
+    elf.elf_header().e_type.get(elf.endian()) == elf::ET_DYN
 }
 
 fn basename(path: &str) -> &str {
@@ -1627,68 +1644,150 @@ pub fn resolve_sym<'a>(
     scopes.iter().find_map(|scope| scope.get_sym(name))
 }
 
-#[derive(Clone)]
-pub struct Blake3SymbolMap {
-    table: Vec<Option<(u64, SymbolIndex)>>,
-    mask: usize,
+#[repr(C)]
+struct TlsDescriptor {
+    module_id: usize,
+    addend: usize,
 }
 
-impl Blake3SymbolMap {
-    pub fn new(symbols: &[Sym], dynamic: &Dynamic) -> Self {
-        let num_symbols = symbols.len();
-        let capacity = (num_symbols * 2).next_power_of_two().max(8);
-        let mask = capacity - 1;
-        let mut table = vec![None; capacity];
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+unsafe extern "C" fn __tlsdesc_static() {
+    core::arch::naked_asm!("mov rax, [rax + 8]", "ret")
+}
 
-        for i in 0..num_symbols {
-            if let Some(name) = dynamic.symbol_name(SymbolIndex(i)) {
-                let mut hasher = blake3::Hasher::new();
-                hasher.update(name.as_bytes());
-                let hash_bytes = hasher.finalize();
-                let key = u64::from_ne_bytes(hash_bytes.as_bytes()[0..8].try_into().unwrap());
+#[cfg(target_arch = "x86")]
+#[unsafe(naked)]
+unsafe extern "C" fn __tlsdesc_static() {
+    core::arch::naked_asm!("mov eax, [eax + 4]", "ret")
+}
 
-                let mut idx = (key as usize) & mask;
-                loop {
-                    match table[idx] {
-                        None => {
-                            table[idx] = Some((key, SymbolIndex(i)));
-                            break;
-                        }
-                        Some(_) => {
-                            idx = (idx + 1) & mask;
-                        }
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+unsafe extern "C" fn __tlsdesc_static() {
+    core::arch::naked_asm!("ldr x0, [x0, #8]", "ret")
+}
+
+#[cfg(target_arch = "riscv64")]
+#[unsafe(naked)]
+unsafe extern "C" fn __tlsdesc_static() {
+    core::arch::naked_asm!("ld a0, 8(a0)", "ret");
+}
+
+unsafe extern "C" {
+    fn __tlsdesc_dynamic();
+}
+
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(
+    "
+.global __tlsdesc_dynamic
+.hidden __tlsdesc_dynamic
+__tlsdesc_dynamic:
+    push rbx
+    push rcx
+
+    mov rax, [rax + 8] // TLS descriptor
+    mov rbx, [rax + {TLS_DESCRIPTOR_MODULE_ID_OFF}] // tls_descriptor.module_id
+    mov rcx, [rax + {TLS_DESCRIPTOR_ADDEND_OFF}] // tls_descriptor.addend
+    mov rax, qword ptr fs:[{DTV_PTR_OFF}] // tcb.dtv_ptr
+
+    // tcb.dtv_ptr[tls_descriptor.module_id] + tls_descriptor.addend
+    mov rax, [rax + rbx * 8]
+    add rax, rcx
+    sub rax, qword ptr fs:[{TCB_SELF_PTR_OFF}]
+
+    pop rcx
+    pop rbx
+
+    ret
+",
+    TLS_DESCRIPTOR_MODULE_ID_OFF = const offset_of!(TlsDescriptor, module_id),
+    TLS_DESCRIPTOR_ADDEND_OFF = const offset_of!(TlsDescriptor, addend),
+    DTV_PTR_OFF = const offset_of!(Tcb, dtv_ptr),
+    TCB_SELF_PTR_OFF = const offset_of!(Tcb, generic.tcb_ptr),
+);
+
+#[cfg(target_arch = "x86")]
+core::arch::global_asm!(
+    "
+.global __tlsdesc_dynamic
+.hidden __tlsdesc_dynamic
+__tlsdesc_dynamic:
+    ud2
+"
+);
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(
+    "
+.global __tlsdesc_dynamic
+.hidden __tlsdesc_dynamic
+__tlsdesc_dynamic:
+    stp x1, x2, [sp, #-16]!
+
+    ldr x0, [x0, #8] // TLS descriptor
+
+    // x0 := tls_descriptor.module_id
+    // x1 := tls_descriptor.addend
+    ldp x0, x1, [x0]
+
+    mrs x2, tpidr_el0 // ABI ptr
+    sub x1, x1, x2 // tls_descriptor.addend -= tcb
+    ldr x2, [x2] // TCB ptr
+
+    ldr x2, [x2, {DTV_PTR_OFF}] // tcb.dtv_ptr
+    ldr x2, [x2, x0, lsl #3] // tcb.dtv_ptr[tls_descriptor.module_id]
+    add x0, x2, x1 // tcb.dtv_ptr[tls_descriptor.module_id] + (tls_descriptor.addend - tcb)
+
+    ldp x1, x2, [sp], #16
+    ret
+",
+    DTV_PTR_OFF = const offset_of!(Tcb, dtv_ptr),
+);
+
+#[cfg(target_arch = "riscv64")]
+core::arch::global_asm!(
+    "
+.global __tlsdesc_dynamic
+.hidden __tlsdesc_dynamic
+__tlsdesc_dynamic:
+    unimp
+"
+);
+
+/// Applies [`DT_RELR`] relative relocations.
+pub unsafe fn apply_relr(base: *const u8, relr: &[Relr]) {
+    let mut addr = ptr::null_mut();
+    for &entry in relr {
+        if entry & 1 == 0 {
+            // An even entry sets up `addr` for subsequent odd entries.
+            unsafe {
+                addr = base.add(entry) as *mut usize;
+                *addr += base as usize;
+                addr = addr.add(1);
+            }
+        } else {
+            // An odd entry indicates a bitmap describing at maximum 63
+            // (for 64-bit) or 31 (for 32-bit) locations following `addr`.
+            // Odd entries can be chained.
+            let mut entry = entry >> 1;
+            let mut i = 0;
+            while entry != 0 {
+                if entry & 1 != 0 {
+                    unsafe {
+                        *addr.add(i) += base as usize;
                     }
                 }
+                entry >>= 1;
+                i += 1;
             }
-        }
 
-        Self { table, mask }
-    }
-
-    pub fn get(&self, name: &str, dynamic: &Dynamic) -> Option<SymbolIndex> {
-        if self.table.is_empty() {
-            return None;
-        }
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(name.as_bytes());
-        let hash_bytes = hasher.finalize();
-        let key = u64::from_ne_bytes(hash_bytes.as_bytes()[0..8].try_into().unwrap());
-
-        let mut idx = (key as usize) & self.mask;
-        loop {
-            match self.table[idx] {
-                Some((k, sym_idx)) => {
-                    if k == key {
-                        if let Some(sym_name) = dynamic.symbol_name(sym_idx) {
-                            if sym_name == name {
-                                return Some(sym_idx);
-                            }
-                        }
-                    }
-                    idx = (idx + 1) & self.mask;
-                }
-                None => return None,
-            }
+            addr = unsafe { addr.add(CHAR_BITS * size_of::<Relr>() - 1) };
         }
     }
 }
+
+// TODO: Add safety comment.
+unsafe impl Send for DSO {}
+unsafe impl Sync for DSO {}

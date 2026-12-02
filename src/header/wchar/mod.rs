@@ -1,7 +1,6 @@
-//! wchar implementation for Redox, following http://pubs.opengroup.org/onlinepubs/7908799/xsh/wchar.h.html
+//! `wchar.h` implementation.
 //!
-//! This module implements the `wchar.h` header, providing functions for wide character and wide string
-//! manipulation, including formatted I/O, string conversion, and character classification.
+//! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/wchar.h.html>.
 
 use core::{char, ffi::VaList as va_list, mem, ptr, slice};
 
@@ -12,97 +11,37 @@ use crate::{
         errno::{EILSEQ, EINVAL, ENOMEM, ERANGE},
         limits::MB_LEN_MAX,
         stdio::*,
-        stdlib::{malloc, MB_CUR_MAX, MB_LEN_MAX},
+        stdlib::{MB_CUR_MAX, malloc},
         string,
         time::tm,
         wchar::reader::Reader,
         wctype::{WEOF, towlower},
     },
-    io,
     iter::{NulTerminated, NulTerminatedInclusive},
-    platform::{self, types::*, ERRNO},
+    platform::{
+        self, ERRNO,
+        types::{
+            c_char, c_double, c_int, c_long, c_longlong, c_uchar, c_ulong, c_ulonglong, c_void,
+            size_t, wchar_t, wint_t,
+        },
+    },
 };
 
 mod utf8;
-mod wcsftime;
 mod wprintf;
 mod wscanf;
 
-pub type wchar_t = c_int;
-pub type wint_t = c_uint;
+pub use utf8::get_char_encoded_length;
 
-pub trait WriteWchar {
-    fn write_wchar(&mut self, wc: wchar_t) -> io::Result<()>;
-    fn write_wstr(&mut self, ws: *const wchar_t) -> io::Result<()> {
-        let mut i = 0;
-        loop {
-            let wc = unsafe { *ws.add(i) };
-            if wc == 0 {
-                break;
-            }
-            self.write_wchar(wc)?;
-            i += 1;
-        }
-        Ok(())
-    }
-}
-
-struct WcharWriter {
-    buf: *mut wchar_t,
-    size: usize,
-    written: usize,
-}
-
-impl WcharWriter {
-    fn new(buf: *mut wchar_t, size: usize) -> Self {
-        Self {
-            buf,
-            size,
-            written: 0,
-        }
-    }
-}
-
-impl io::Write for WcharWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let s = unsafe { core::str::from_utf8_unchecked(buf) };
-        for c in s.chars() {
-            if self.written < self.size {
-                unsafe {
-                    *self.buf.add(self.written) = c as wchar_t;
-                }
-                self.written += 1;
-            }
-        }
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl WriteWchar for WcharWriter {
-    fn write_wchar(&mut self, wc: wchar_t) -> io::Result<()> {
-        if self.written < self.size {
-            unsafe {
-                *self.buf.add(self.written) = wc;
-            }
-            self.written += 1;
-        }
-        Ok(())
-    }
-}
-
+// TODO actually hold some state
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/wchar.h.html>.
+///
+/// A complete object type other than an array type that can hold the
+/// conversion state necessary to convert between sequences of (possibly
+/// multi-byte) characters and wide characters.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct mbstate_t {
-    // The first element of the state is a c_int. We need to store a character
-    // there to be able to represent any UTF-8 character.
-    // The second element is a counter of how many bytes we have stored.
-    __count: c_int,
-    __value: c_int,
-}
+pub struct mbstate_t;
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/btowc.html>.
 #[unsafe(no_mangle)]
@@ -114,10 +53,7 @@ pub unsafe extern "C" fn btowc(c: c_int) -> wint_t {
 
     let uc = c as u8;
     let c = uc as c_char;
-    let mut ps: mbstate_t = mbstate_t {
-        __count: 0,
-        __value: 0,
-    };
+    let mut ps: mbstate_t = mbstate_t;
     let mut wc: wchar_t = 0;
     let saved_errno = platform::ERRNO.get();
     let status = unsafe { mbrtowc(&raw mut wc, ptr::from_ref::<c_char>(&c), 1, &raw mut ps) };
@@ -128,58 +64,59 @@ pub unsafe extern "C" fn btowc(c: c_int) -> wint_t {
     wc as wint_t
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fgetwc(stream: *mut FILE) -> wint_t {
-    let mut c = fgetc(stream);
-    if c == EOF {
-        return WEOF;
-    }
-    let mut ps = mbstate_t {
-        __count: 0,
-        __value: 0,
-    };
-    let mut wc = 0;
-    let mut c_char = c as c_char;
-    let mut n = mbrtowc(&mut wc, &c_char, 1, &mut ps);
-    while n == usize::MAX - 2 {
-        c = fgetc(stream);
-        if c == EOF {
-            ERRNO.set(EILSEQ);
-            return WEOF;
+// not in POSIX.
+pub unsafe fn fgetwc_unlocked(stream: *mut FILE) -> wint_t {
+    // TODO: Process locale
+    let mut buf: [c_uchar; MB_CUR_MAX as usize] = [0; MB_CUR_MAX as usize];
+    let mut encoded_length = 0;
+    let mut bytes_read = 0;
+    let mut wc: wchar_t = 0;
+
+    loop {
+        unsafe {
+            let ret = getc_unlocked(stream);
+            if ret == EOF {
+                return WEOF;
+            }
+            *buf.as_mut_ptr().add(bytes_read) = ret as c_uchar;
         }
-        c_char = c as c_char;
-        n = mbrtowc(&mut wc, &c_char, 1, &mut ps);
+
+        bytes_read += 1;
+
+        if bytes_read == 1 {
+            encoded_length = if let Some(el) = get_char_encoded_length(buf[0]) {
+                el
+            } else {
+                unsafe {
+                    (*stream).flags |= F_ERR;
+                }
+                ERRNO.set(EILSEQ);
+                return WEOF;
+            };
+        }
+
+        if bytes_read >= encoded_length {
+            break;
+        }
     }
-    if n == usize::MAX - 1 {
-        ERRNO.set(EILSEQ);
-        return WEOF;
-    }
+
+    unsafe {
+        mbrtowc(
+            &raw mut wc,
+            buf.as_ptr().cast::<c_char>(),
+            encoded_length,
+            ptr::null_mut(),
+        )
+    };
+
     wc as wint_t
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/fgetwc.html>.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fgetws(ws: *mut wchar_t, n: c_int, stream: *mut FILE) -> *mut wchar_t {
-    //TODO: lock
-    let mut i = 0;
-    while ((i + 1) as c_int) < n {
-        let wc = fgetwc(stream);
-        if wc == WEOF {
-            if i == 0 {
-                return ptr::null_mut();
-            } else {
-                break;
-            }
-        }
-        *ws.add(i) = wc as wchar_t;
-        if wc as wchar_t == '\n' as wchar_t {
-            i += 1;
-            break;
-        }
-        i += 1;
-    }
-    *ws.add(i) = 0;
-    ws
+pub unsafe extern "C" fn fgetwc(stream: *mut FILE) -> wint_t {
+    let mut stream = unsafe { (*stream).lock() };
+    unsafe { fgetwc_unlocked(&raw mut *stream) }
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/fgetws.html>.
@@ -211,10 +148,7 @@ pub unsafe extern "C" fn fgetws(ws: *mut wchar_t, n: c_int, stream: *mut FILE) -
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fputwc(wc: wchar_t, stream: *mut FILE) -> wint_t {
     //Convert wchar_t to multibytes first
-    static mut INTERNAL: mbstate_t = mbstate_t {
-        __count: 0,
-        __value: 0,
-    };
+    static mut INTERNAL: mbstate_t = mbstate_t;
     let mut bytes: [c_char; MB_CUR_MAX as usize] = [0; MB_CUR_MAX as usize];
 
     let amount = unsafe { wcrtomb(bytes.as_mut_ptr(), wc, &raw mut INTERNAL) };
@@ -274,21 +208,15 @@ pub unsafe extern "C" fn getwchar() -> wint_t {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mbsinit(ps: *const mbstate_t) -> c_int {
     //Add a check for the state maybe
-    if ps.is_null() || (*ps).__count == 0 {
-        1
-    } else {
-        0
-    }
+    if ps.is_null() { 1 } else { 0 }
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/mbrlen.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mbrlen(s: *const c_char, n: size_t, ps: *mut mbstate_t) -> size_t {
-    static mut INTERNAL: mbstate_t = mbstate_t {
-        __count: 0,
-        __value: 0,
-    };
-    mbrtowc(ptr::null_mut(), s, n, &raw mut INTERNAL)
+    static mut INTERNAL: mbstate_t = mbstate_t;
+    let ps = if ps.is_null() { &raw mut INTERNAL } else { ps };
+    unsafe { mbrtowc(ptr::null_mut(), s, n, ps) }
 }
 
 // TODO non-UTF8 support
@@ -302,10 +230,7 @@ pub unsafe extern "C" fn mbrtowc(
     n: size_t,
     ps: *mut mbstate_t,
 ) -> size_t {
-    static mut INTERNAL: mbstate_t = mbstate_t {
-        __count: 0,
-        __value: 0,
-    };
+    static mut INTERNAL: mbstate_t = mbstate_t;
 
     let ps = if ps.is_null() { &raw mut INTERNAL } else { ps };
     if s.is_null() {
@@ -327,10 +252,7 @@ pub unsafe extern "C" fn mbsnrtowcs(
     dst_len: size_t,
     ps: *mut mbstate_t,
 ) -> size_t {
-    static mut INTERNAL: mbstate_t = mbstate_t {
-        __count: 0,
-        __value: 0,
-    };
+    static mut INTERNAL: mbstate_t = mbstate_t;
 
     let ps = if ps.is_null() { &raw mut INTERNAL } else { ps };
 
@@ -435,10 +357,7 @@ pub unsafe extern "C" fn ungetwc(wc: wint_t, stream: &mut FILE) -> wint_t {
     if wc == WEOF {
         return wc;
     }
-    static mut INTERNAL: mbstate_t = mbstate_t {
-        __count: 0,
-        __value: 0,
-    };
+    static mut INTERNAL: mbstate_t = mbstate_t;
     let mut bytes: [c_char; MB_CUR_MAX as usize] = [0; MB_CUR_MAX as usize];
 
     let amount = unsafe { wcrtomb(bytes.as_mut_ptr(), wc as wchar_t, &raw mut INTERNAL) };
@@ -486,30 +405,6 @@ pub unsafe extern "C" fn fwprintf(
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/vfwprintf.html>.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn vfwscanf(
-    stream: *mut FILE,
-    format: *const wchar_t,
-    arg: va_list,
-) -> c_int {
-    let mut file = (*stream).lock();
-    if let Err(_) = file.try_set_wide_orientation_unlocked() {
-        return -1;
-    }
-
-    let f: &mut FILE = &mut *file;
-    let reader: LookAheadReader = f.into();
-    wscanf::scanf(reader, format, arg)
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fwscanf(
-    stream: *mut FILE,
-    format: *const wchar_t,
-    mut __valist: ...
-) -> c_int {
-    vfwscanf(stream, format, __valist.as_va_list())
-}
-
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn vwprintf(format: *const wchar_t, arg: va_list) -> c_int {
     unsafe { vfwprintf(&raw mut *stdout, format, arg) }
 }
@@ -529,13 +424,10 @@ pub unsafe extern "C" fn vswprintf(
     format: *const wchar_t,
     arg: va_list,
 ) -> c_int {
-    let mut writer = WcharWriter::new(s, n);
-    let result =
-        crate::header::stdio::printf::inner_printf(&mut writer, WStr::from_ptr(format), arg);
-    if writer.written < n {
-        *s.add(writer.written) = 0;
-    }
-    result.unwrap_or(-1)
+    //TODO: implement vswprintf. This is not as simple as wprintf, since the output is not UTF-8
+    // but instead is a wchar array.
+    todo_skip!(0, "vswprintf not implemented");
+    -1
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/fwprintf.html>.
@@ -600,10 +492,7 @@ pub unsafe extern "C" fn wcsrtombs(
     n: size_t,
     mut st: *mut mbstate_t,
 ) -> size_t {
-    let mut mbs = mbstate_t {
-        __count: 0,
-        __value: 0,
-    };
+    let mut mbs = mbstate_t {};
     if st.is_null() {
         st = &raw mut mbs;
     }
@@ -652,7 +541,15 @@ pub unsafe extern "C" fn wcscoll(ws1: *const wchar_t, ws2: *const wchar_t) -> c_
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wcscpy.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wcscpy(ws1: *mut wchar_t, ws2: *const wchar_t) -> *mut wchar_t {
-    wmemcpy(ws1, ws2, wcslen(ws2) + 1)
+    let mut i = 0;
+    loop {
+        let wc = unsafe { *ws2.add(i) };
+        unsafe { *ws1.add(i) = wc };
+        i += 1;
+        if wc == 0 {
+            return ws1;
+        }
+    }
 }
 
 unsafe fn inner_wcsspn(mut wcs: *const wchar_t, set: *const wchar_t, reject: bool) -> size_t {
@@ -670,19 +567,17 @@ pub unsafe extern "C" fn wcscspn(wcs: *const wchar_t, set: *const wchar_t) -> si
     unsafe { inner_wcsspn(wcs, set, true) }
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wcsftime.html>.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn wcsftime(
+#[expect(unused_variables, reason = "function not yet implemented")]
+pub extern "C" fn wcsftime(
     wcs: *mut wchar_t,
     maxsize: size_t,
     format: *const wchar_t,
-    timeptr: *mut tm,
+    timptr: *const tm,
 ) -> size_t {
-    let mut writer = WcharWriter::new(wcs, maxsize);
-    let ret = wcsftime::wcsftime(&mut writer, format, timeptr);
-    if writer.written < maxsize {
-        *wcs.add(writer.written) = 0;
-    }
-    ret
+    todo_skip!(0, "wcsftime is not implemented");
+    0
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wcslen.html>.
@@ -735,9 +630,19 @@ pub unsafe extern "C" fn wcsncpy(
     ws2: *const wchar_t,
     n: size_t,
 ) -> *mut wchar_t {
-    let len = wcsnlen(ws2, n);
-    wmemcpy(ws1, ws2, len);
-    wmemset(ws1.add(len), 0, n - len);
+    let mut i = 0;
+    while i < n {
+        let wc = unsafe { *ws2.add(i) };
+        unsafe { *ws1.add(i) = wc };
+        i += 1;
+        if wc == 0 {
+            break;
+        }
+    }
+    while i < n {
+        unsafe { *ws1.add(i) = 0 };
+        i += 1;
+    }
     ws1
 }
 
@@ -770,10 +675,7 @@ pub unsafe extern "C" fn wcsnrtombs(
     let mut written = 0;
     let mut read = 0;
     let mut buf: [c_char; MB_LEN_MAX as usize] = [0; MB_LEN_MAX as usize];
-    let mut mbs = mbstate_t {
-        __count: 0,
-        __value: 0,
-    };
+    let mut mbs = mbstate_t {};
 
     if ps.is_null() {
         ps = &raw mut mbs;
@@ -876,146 +778,44 @@ pub unsafe extern "C" fn wcsstr(ws1: *const wchar_t, ws2: *const wchar_t) -> *mu
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wcstod.html>.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn wcstof(mut ptr: *const wchar_t, end: *mut *mut wchar_t) -> c_float {
-    wcstod(ptr, end) as c_float
-}
+pub unsafe extern "C" fn wcstod(mut ptr: *const wchar_t, end: *mut *mut wchar_t) -> c_double {
+    const RADIX: u32 = 10;
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn wcstod(mut nptr: *const wchar_t, endptr: *mut *mut wchar_t) -> c_double {
-    let mut ptr = nptr;
-
-    // Skip whitespace
-    while iswspace(*ptr as wint_t) != 0 {
-        ptr = ptr.add(1);
+    skipws!(ptr);
+    let negative = unsafe { *ptr } == '-' as wchar_t;
+    if negative {
+        ptr = unsafe { ptr.add(1) };
     }
 
-    // Check for sign
-    let mut sign = 1.0;
-    if *ptr == '+' as wchar_t {
-        ptr = ptr.add(1);
-    } else if *ptr == '-' as wchar_t {
-        sign = -1.0;
-        ptr = ptr.add(1);
-    }
-
-    // Check for infinity or NaN
-    if wcsncasecmp(ptr, "inf\0".as_ptr() as *const wchar_t, 3) == 0 {
-        if wcsncasecmp(ptr, "infinity\0".as_ptr() as *const wchar_t, 8) == 0 {
-            ptr = ptr.add(8);
+    let mut result: c_double = 0.0;
+    while let Some(digit) = char::from_u32(unsafe { *ptr } as _).and_then(|c| c.to_digit(RADIX)) {
+        result *= 10.0;
+        if negative {
+            result -= c_double::from(digit);
         } else {
-            ptr = ptr.add(3);
+            result += c_double::from(digit);
         }
-        if !endptr.is_null() {
-            *endptr = ptr as *mut _;
-        }
-        return sign * core::f64::INFINITY;
+        ptr = unsafe { ptr.add(1) };
     }
-    if wcsncasecmp(ptr, "nan\0".as_ptr() as *const wchar_t, 3) == 0 {
-        ptr = ptr.add(3);
-        // Optional parenthesis
-        if *ptr == '(' as wchar_t {
-            ptr = ptr.add(1);
-            while *ptr != ')' as wchar_t && *ptr != '\0' as wchar_t {
-                ptr = ptr.add(1);
+    if unsafe { *ptr } == '.' as wchar_t {
+        ptr = unsafe { ptr.add(1) };
+
+        let mut scale = 1.0;
+        while let Some(digit) = char::from_u32(unsafe { *ptr } as _).and_then(|c| c.to_digit(RADIX))
+        {
+            scale /= 10.0;
+            if negative {
+                result -= c_double::from(digit) * scale;
+            } else {
+                result += c_double::from(digit) * scale;
             }
-            if *ptr == ')' as wchar_t {
-                ptr = ptr.add(1);
-            }
-        }
-        if !endptr.is_null() {
-            *endptr = ptr as *mut _;
-        }
-        return core::f64::NAN;
-    }
-
-    // Check for hexadecimal floating point
-    let mut base = 10.0;
-    if *ptr == '0' as wchar_t && (*ptr.add(1) == 'x' as wchar_t || *ptr.add(1) == 'X' as wchar_t) {
-        ptr = ptr.add(2);
-        base = 16.0;
-    }
-
-    let mut result = 0.0;
-    let mut frac = false;
-    let mut frac_count = 0.0;
-
-    while *ptr != '\0' as wchar_t {
-        let digit = if *ptr >= '0' as wchar_t && *ptr <= '9' as wchar_t {
-            *ptr as c_double - '0' as wchar_t as c_double
-        } else if *ptr >= 'a' as wchar_t && *ptr <= 'f' as wchar_t {
-            *ptr as c_double - 'a' as wchar_t as c_double + 10.0
-        } else if *ptr >= 'A' as wchar_t && *ptr <= 'F' as wchar_t {
-            *ptr as c_double - 'A' as wchar_t as c_double + 10.0
-        } else {
-            break;
-        };
-
-        if digit >= base {
-            break;
-        }
-
-        if frac {
-            frac_count += 1.0;
-            result += digit / libm::pow(base, frac_count);
-        } else {
-            result = result * base + digit;
-        }
-
-        ptr = ptr.add(1);
-
-        if *ptr == '.' as wchar_t {
-            if frac {
-                break;
-            }
-            frac = true;
-            ptr = ptr.add(1);
+            ptr = unsafe { ptr.add(1) };
         }
     }
-
-    // Check for exponent
-    if *ptr == 'p' as wchar_t
-        || *ptr == 'P' as wchar_t
-        || *ptr == 'e' as wchar_t
-        || *ptr == 'E' as wchar_t
-    {
-        let exp_char = *ptr;
-        ptr = ptr.add(1);
-        let mut exp_sign = 1.0;
-        if *ptr == '+' as wchar_t {
-            ptr = ptr.add(1);
-        } else if *ptr == '-' as wchar_t {
-            exp_sign = -1.0;
-            ptr = ptr.add(1);
-        }
-
-        let mut exp = 0.0;
-        while *ptr >= '0' as wchar_t && *ptr <= '9' as wchar_t {
-            exp = exp * 10.0 + (*ptr as c_double - '0' as wchar_t as c_double);
-            ptr = ptr.add(1);
-        }
-
-        let exp_base = if exp_char == 'p' as wchar_t || exp_char == 'P' as wchar_t {
-            2.0
-        } else {
-            10.0
-        };
-
-        result *= libm::pow(exp_base, exp * exp_sign);
+    if !end.is_null() {
+        unsafe { *end = ptr.cast_mut() };
     }
-
-    if !endptr.is_null() {
-        *endptr = ptr as *mut _;
-    }
-
-    if result.is_infinite() {
-        platform::ERRNO.set(ERANGE);
-    }
-    result * sign
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn wcstold(mut ptr: *const wchar_t, end: *mut *mut wchar_t) -> c_longdouble {
-    wcstod(ptr, end) as c_longdouble
+    result
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wcstok.html>.
@@ -1162,23 +962,18 @@ pub unsafe extern "C" fn wcswidth(pwcs: *const wchar_t, n: size_t) -> c_int {
     total_width
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wcsxfrm.html>.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn wcsxfrm(ws1: *mut wchar_t, ws2: *const wchar_t, n: size_t) -> size_t {
-    let len = wcslen(ws2);
-    if len < n {
-        wcsncpy(ws1, ws2, len + 1);
-    }
-    len
+#[expect(unused_variables, reason = "function not yet implemented")]
+pub extern "C" fn wcsxfrm(ws1: *mut wchar_t, ws2: *const wchar_t, n: size_t) -> size_t {
+    todo_skip!(0, "wcsxfrm is not implemented");
+    0
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wctob.html>.
 #[unsafe(no_mangle)]
 pub extern "C" fn wctob(c: wint_t) -> c_int {
-    if c <= 0x7F {
-        c as c_int
-    } else {
-        EOF
-    }
+    if c <= 0x7F { c as c_int } else { EOF }
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wcwidth.html>.
@@ -1198,22 +993,25 @@ pub extern "C" fn wcwidth(wc: wchar_t) -> c_int {
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wmemchr.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wmemchr(ws: *const wchar_t, wc: wchar_t, n: size_t) -> *mut wchar_t {
-    let slice = slice::from_raw_parts(ws, n);
-    match slice.iter().position(|&x| x == wc) {
-        Some(pos) => ws.add(pos) as *mut wchar_t,
-        None => ptr::null_mut(),
+    for i in 0..n {
+        if unsafe { *ws.add(i) } == wc {
+            return unsafe { ws.add(i) }.cast_mut();
+        }
     }
+    ptr::null_mut()
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wmemcmp.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wmemcmp(ws1: *const wchar_t, ws2: *const wchar_t, n: size_t) -> c_int {
-    let s1 = slice::from_raw_parts(ws1, n);
-    let s2 = slice::from_raw_parts(ws2, n);
-    match s1.iter().zip(s2.iter()).filter(|(a, b)| a != b).next() {
-        Some((&a, &b)) => a.wrapping_sub(b),
-        None => 0,
+    for i in 0..n {
+        let wc1 = unsafe { *ws1.add(i) };
+        let wc2 = unsafe { *ws2.add(i) };
+        if wc1 != wc2 {
+            return wc1 - wc2;
+        }
     }
+    0
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wmemcpy.html>.
@@ -1253,8 +1051,9 @@ pub unsafe extern "C" fn wmemmove(
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wmemset.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wmemset(ws: *mut wchar_t, wc: wchar_t, n: size_t) -> *mut wchar_t {
-    let slice = slice::from_raw_parts_mut(ws, n);
-    slice.fill(wc);
+    for i in 0..n {
+        unsafe { *ws.add(i) = wc };
+    }
     ws
 }
 

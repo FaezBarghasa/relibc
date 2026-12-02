@@ -1,27 +1,65 @@
-use crate::platform::types::*;
-use core::ptr;
+use crate::platform::types::{c_char, c_int, c_void, size_t};
 
-pub unsafe fn introsort<F>(
+pub trait SortContext {
+    fn compare(&mut self, a: *const c_void, b: *const c_void) -> c_int;
+}
+
+pub struct QsortContext {
+    pub comp: extern "C" fn(*const c_void, *const c_void) -> c_int,
+}
+impl SortContext for QsortContext {
+    #[inline]
+    fn compare(&mut self, a: *const c_void, b: *const c_void) -> c_int {
+        (self.comp)(a, b)
+    }
+}
+
+pub struct QsortRContext {
+    pub comp: extern "C" fn(*const c_void, *const c_void, *mut c_void) -> c_int,
+    pub arg: *mut c_void,
+}
+impl SortContext for QsortRContext {
+    #[inline]
+    fn compare(&mut self, a: *const c_void, b: *const c_void) -> c_int {
+        (self.comp)(a, b, self.arg)
+    }
+}
+
+pub unsafe fn introsort<C: SortContext>(
     base: *mut c_char,
     nel: size_t,
     width: size_t,
-    mut comp: F,
-) where
-    F: FnMut(*const c_void, *const c_void) -> c_int,
-{
-    let maxdepth = 2 * (size_t::BITS - nel.leading_zeros()) as size_t;
-    introsort_helper(base, nel, width, maxdepth, &mut comp);
+    comp: &mut C,
+) {
+    /*TODO: introsort is much faster than insertion sort, but is currently broken
+    let maxdepth = 2 * log2(nel);
+    introsort_helper(base, nel, width, maxdepth, comp);
+    */
+    unsafe { insertion_sort(base, nel, width, comp) };
 }
 
-unsafe fn introsort_helper<F>(
+// NOTE: if num is 0, the result should be considered undefined
+fn log2(num: size_t) -> size_t {
+    // TODO use try_from instead of as casts when const stable
+    const IS_32_BIT: bool = size_t::MAX as u32 as size_t == size_t::MAX;
+
+    let max_bits = if IS_32_BIT {
+        31
+    } else {
+        // assuming we are 64-bit (this may or may not need to be updated in the future)
+        63
+    };
+
+    max_bits - num.to_le().leading_zeros() as size_t
+}
+
+unsafe fn introsort_helper<C: SortContext>(
     mut base: *mut c_char,
     mut nel: size_t,
     width: size_t,
     mut maxdepth: size_t,
-    comp: &mut F,
-) where
-    F: FnMut(*const c_void, *const c_void) -> c_int,
-{
+    comp: &mut C,
+) {
     const THRESHOLD: size_t = 8;
 
     // this loop is a trick to save stack space because TCO is not a thing in Rustland
@@ -53,14 +91,12 @@ unsafe fn introsort_helper<F>(
     }
 }
 
-unsafe fn insertion_sort<F>(
+unsafe fn insertion_sort<C: SortContext>(
     base: *mut c_char,
     nel: size_t,
     width: size_t,
-    comp: &mut F,
-) where
-    F: FnMut(*const c_void, *const c_void) -> c_int,
-{
+    comp: &mut C,
+) {
     for i in 0..nel {
         for j in (0..i).rev() {
             let current = unsafe { base.add(j * width) };
@@ -74,15 +110,8 @@ unsafe fn insertion_sort<F>(
     }
 }
 
-unsafe fn heapsort<F>(
-    base: *mut c_char,
-    nel: size_t,
-    width: size_t,
-    comp: &mut F,
-) where
-    F: FnMut(*const c_void, *const c_void) -> c_int,
-{
-    heapify(base, nel, width, comp);
+unsafe fn heapsort<C: SortContext>(base: *mut c_char, nel: size_t, width: size_t, comp: &mut C) {
+    unsafe { heapify(base, nel, width, comp) };
 
     let mut end = nel - 1;
     while end > 0 {
@@ -93,14 +122,7 @@ unsafe fn heapsort<F>(
     }
 }
 
-unsafe fn heapify<F>(
-    base: *mut c_char,
-    nel: size_t,
-    width: size_t,
-    comp: &mut F,
-) where
-    F: FnMut(*const c_void, *const c_void) -> c_int,
-{
+unsafe fn heapify<C: SortContext>(base: *mut c_char, nel: size_t, width: size_t, comp: &mut C) {
     // we start at the last parent in the heap (the parent of the last child)
     let last_parent = (nel - 2) / 2;
 
@@ -109,15 +131,13 @@ unsafe fn heapify<F>(
     }
 }
 
-unsafe fn heap_sift_down<F>(
+unsafe fn heap_sift_down<C: SortContext>(
     base: *mut c_char,
     start: size_t,
     end: size_t,
     width: size_t,
-    comp: &mut F,
-) where
-    F: FnMut(*const c_void, *const c_void) -> c_int,
-{
+    comp: &mut C,
+) {
     // get the left child of the node at the given index
     let left_child = |idx| 2 * idx + 1;
 
@@ -153,15 +173,12 @@ unsafe fn heap_sift_down<F>(
 }
 
 #[inline]
-unsafe fn partition<F>(
+unsafe fn partition<C: SortContext>(
     base: *mut c_char,
     nel: size_t,
     width: size_t,
-    comp: &mut F,
-) -> (size_t, size_t)
-where
-    F: FnMut(*const c_void, *const c_void) -> c_int,
-{
+    comp: &mut C,
+) -> (size_t, size_t) {
     // calculate the median of the first, middle, and last elements and use it as the pivot
     // to do fewer comparisons, also swap the elements into their correct positions
     let mut pivot = unsafe { median_of_three(base, nel, width, comp) };
@@ -199,15 +216,12 @@ where
     (i, n)
 }
 
-unsafe fn median_of_three<F>(
+unsafe fn median_of_three<C: SortContext>(
     base: *mut c_char,
     nel: size_t,
     width: size_t,
-    comp: &mut F,
-) -> size_t
-where
-    F: FnMut(*const c_void, *const c_void) -> c_int,
-{
+    comp: &mut C,
+) -> size_t {
     let pivot = nel / 2;
 
     let mid = unsafe { base.add(pivot * width) };
@@ -226,6 +240,24 @@ where
 }
 
 #[inline]
-unsafe fn swap(ptr1: *mut c_char, ptr2: *mut c_char, width: size_t) {
-    ptr::swap_nonoverlapping(ptr1, ptr2, width);
+unsafe fn swap(mut ptr1: *mut c_char, mut ptr2: *mut c_char, mut width: size_t) {
+    use core::mem;
+
+    const BUFSIZE: usize = 128;
+
+    let mut buffer = mem::MaybeUninit::<[c_char; BUFSIZE]>::uninit();
+    while width > 0 {
+        let copy_size = BUFSIZE.min(width);
+        let buf = buffer.as_mut_ptr().cast::<c_char>();
+
+        unsafe {
+            buf.copy_from_nonoverlapping(ptr1, copy_size);
+            ptr1.copy_from_nonoverlapping(ptr2, copy_size);
+            ptr2.copy_from_nonoverlapping(buf, copy_size);
+
+            ptr1 = ptr1.add(copy_size);
+            ptr2 = ptr2.add(copy_size);
+        }
+        width -= copy_size as size_t;
+    }
 }
