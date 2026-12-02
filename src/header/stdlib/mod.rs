@@ -884,7 +884,7 @@ where
 
     for _ in 0..100 {
         let char_iter = iter::repeat(())
-            .map(|()| rng.sample(Alphanumeric))
+            .map(|()| rand::RngExt::sample(&mut rng, Alphanumeric))
             .take(6)
             .enumerate();
         unsafe {

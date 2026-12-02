@@ -9,7 +9,7 @@ use crate::{
     c_str::{CStr, CString},
     error::{Errno, ResultExt},
     header::{
-        errno::{EFAULT, EOVERFLOW, ENOSYS},
+        errno::{EFAULT, EINVAL, ENOMEM, ENOSYS, EOVERFLOW, ETIMEDOUT},
         fcntl::O_RDONLY,
         signal::sigevent,
         stdlib,
@@ -272,7 +272,7 @@ pub extern "C" fn clock_nanosleep(
     if rqtp.is_null() {
         return EFAULT;
     }
-    let res = unsafe { Sys::nanosleep(rqtp, rmtp) };
+    let res = unsafe { Sys::nanosleep(&*rqtp, crate::out::Out::nullable(rmtp)) };
     match res {
         Ok(()) => 0,
         Err(err) => err.0,

@@ -70,7 +70,9 @@ impl PosixAioRingBridge {
             request_id: req_id,
         };
 
-        if self.submission_queue.push(desc).is_ok() {
+        let mut queue = self.submission_queue.lock();
+        if queue.len() < self.capacity {
+            queue.push_back(desc);
             self.total_aio_ops.fetch_add(1, Ordering::Relaxed);
             Ok(req_id)
         } else {
@@ -93,7 +95,9 @@ impl PosixAioRingBridge {
             request_id: req_id,
         };
 
-        if self.submission_queue.push(desc).is_ok() {
+        let mut queue = self.submission_queue.lock();
+        if queue.len() < self.capacity {
+            queue.push_back(desc);
             self.total_aio_ops.fetch_add(1, Ordering::Relaxed);
             Ok(req_id)
         } else {

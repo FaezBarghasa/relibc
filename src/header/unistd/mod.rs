@@ -896,7 +896,7 @@ pub extern "C" fn nice(incr: c_int) -> c_int {
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/pause.html>.
 #[unsafe(no_mangle)]
 pub extern "C" fn pause() -> c_int {
-    let mut mask = crate::header::signal::sigset_t::default();
+    let mut mask = crate::header::bits_sigset_t::sigset_t::default();
     // Get current mask
     if unsafe { crate::header::signal::sigprocmask(crate::header::signal::SIG_SETMASK, ptr::null(), &mut mask) } < 0 {
         return -1;
