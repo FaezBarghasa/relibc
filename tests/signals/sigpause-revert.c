@@ -1,5 +1,3 @@
-#define _XOPEN_SOURCE 700
-
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -16,7 +14,8 @@
 
 volatile sig_atomic_t handler_called = false;
 
-void handler() {
+void handler(int sig) {
+	(void) sig;
     handler_called = true;
 	return;
 }
@@ -77,7 +76,7 @@ int sigpause_revert(int signum) {
 		exit(EXIT_FAILURE);
 	}
 
-	sleep(1);
+	usleep(100000);
     
 	if((status = pthread_kill(new_th, signum)) != 0)
 	{

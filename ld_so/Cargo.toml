@@ -13,3 +13,6 @@ redox-rt = { path = "../redox-rt", default-features = false, features = ["proc"]
 [lib]
 name = "ld_so"
 crate-type = ["staticlib"]
+
+[lints]
+workspace = true

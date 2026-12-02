@@ -1,13 +1,22 @@
-use core::{cell::SyncUnsafeCell, mem::offset_of, ptr::NonNull, sync::atomic::Ordering};
+use core::{
+    cell::SyncUnsafeCell,
+    mem::offset_of,
+    ptr::NonNull,
+    sync::atomic::{AtomicU32, Ordering},
+};
 
 use syscall::*;
 
 use crate::{
-    RtTcb,
     proc::{FdGuard, FdGuardUpper, ForkArgs, fork_inner},
-    protocol::{ProcCall, RtSigInfo},
-    signal::{PROC_CONTROL_STRUCT, PosixStackt, RtSigarea, SigStack, inner_fastcall},
+    signal::{
+        PROC_CONTROL_STRUCT, PosixStackt, RtSigarea, SigStack, get_sigaltstack,
+        inner_excp_fastcall, inner_fastcall,
+    },
 };
+use redox_protocols::protocol::{ProcCall, RtSigInfo};
+
+use super::ForkScratchpad;
 
 // Setup a stack starting from the very end of the address space, and then growing downwards.
 pub const STACK_TOP: usize = 1 << 31;
@@ -60,12 +69,13 @@ pub struct ArchIntRegs {
 pub unsafe fn deactivate_tcb(open_via_dup: &FdGuardUpper) -> Result<()> {
     let mut env = syscall::EnvRegisters::default();
 
-    let file = open_via_dup.dup(b"regs/env")?;
+    let file = open_via_dup.dup_into_upper(b"regs/env")?;
 
     env.fsbase = 0;
     env.gsbase = 0;
 
-    file.write(&mut env)?;
+    file.write(&env)?;
+    crate::TLS_ACTIVATED.store(false, core::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 
@@ -74,20 +84,21 @@ unsafe extern "fastcall" fn fork_impl(args: &ForkArgs, initial_rsp: *mut usize) 
 }
 
 // TODO: duplicate code with x86_64
-unsafe extern "cdecl" fn child_hook(
-    cur_filetable_fd: usize,
-    new_proc_fd: usize,
-    new_thr_fd: usize,
-) {
-    let _ = syscall::close(cur_filetable_fd);
-    crate::child_hook_common(crate::ChildHookCommonArgs {
-        new_thr_fd: FdGuard::new(new_thr_fd),
-        new_proc_fd: if new_proc_fd == usize::MAX {
-            None
-        } else {
-            Some(FdGuard::new(new_proc_fd))
-        },
-    });
+unsafe extern "cdecl" fn child_hook(scratchpad: ForkScratchpad) {
+    let _ = crate::sys::close(scratchpad.cur_filetable_fd);
+    unsafe {
+        crate::child_hook_common(crate::ChildHookCommonArgs {
+            new_thr_fd: FdGuard::new(scratchpad.new_thr_fd),
+            new_proc_fd: if scratchpad.new_proc_fd == usize::MAX {
+                None
+            } else {
+                Some(FdGuard::new(scratchpad.new_proc_fd))
+            },
+            new_filetable_fd: FdGuard::new(scratchpad.new_filetable_fd)
+                .to_upper()
+                .unwrap(),
+        })
+    };
 }
 
 asmfunction!(__relibc_internal_fork_wrapper (usize) -> usize: ["
@@ -133,6 +144,7 @@ asmfunction!(__relibc_internal_fork_ret: ["
     pop ebx
 
     pop ebp
+
     ret
 "] <= [child_hook = sym child_hook]);
 asmfunction!(__relibc_internal_sigentry: ["
@@ -331,6 +343,97 @@ __relibc_internal_sigentry_crit_third:
     RTINF_SIZE = const size_of::<RtSigInfo>(),
 ]);
 
+asmfunction!(__relibc_internal_excpentry: ["
+    // Save some registers
+    mov gs:[{tcb_sa_off} + {sa_tmp_esp}], esp
+    mov gs:[{tcb_sa_off} + {sa_tmp_eax}], eax
+    mov gs:[{tcb_sa_off} + {sa_tmp_edi}], edi
+
+    // Check for SA_ONSTACK
+    mov eax, dword ptr [{bitset}]
+    mov edi, dword ptr gs:[{tcb_sc_off} + {sc_saved_excp_code}]
+    shr edi, 24 
+    bt eax, edi
+    jnc 4f
+
+    // Check for altstack
+    mov edi, gs:[{tcb_sa_off} + {sa_altstack_top}]
+    
+    cmp esp, edi
+    ja 3f
+
+    cmp esp, gs:[{tcb_sa_off} + {sa_altstack_bottom}]
+    jbe 3f
+
+    jmp 4f
+
+3:
+    mov esp, edi
+
+4:
+    and esp, -{STACK_ALIGN}
+    // Now that we have a stack, we can finally start populating the signal stack.
+    push dword ptr gs:[{tcb_sa_off} + {sa_tmp_esp}]
+    push dword ptr gs:[{tcb_sc_off} + {sc_saved_eip}]
+    push dword ptr gs:[{tcb_sc_off} + {sc_saved_eflags}]
+
+    push edx
+    push ecx
+    push dword ptr gs:[{tcb_sa_off} + {sa_tmp_eax}]
+    push ebx
+    push dword ptr gs:[{tcb_sa_off} + {sa_tmp_edi}]
+    push esi
+    push ebp
+
+    sub esp, 2 * 4 + 29 * 16
+    fxsave [esp]
+
+    mov [esp - 4], eax
+    sub esp, 48
+
+    mov ecx, esp
+    call {inner}
+
+    fxrstor [esp + 48]
+    add esp, 48 + 29 * 16 + 2 * 4
+
+    pop ebp
+    pop esi
+    pop edi
+    pop ebx
+    pop eax
+    pop ecx
+    pop edx
+
+    popfd
+    pop dword ptr gs:[{tcb_sa_off} + {sa_tmp_eip}]
+
+    .globl __relibc_internal_excpentry_crit_first
+__relibc_internal_excpentry_crit_first:
+    pop esp
+
+    .globl __relibc_internal_excpentry_crit_second
+__relibc_internal_excpentry_crit_second:
+    jmp dword ptr gs:[{tcb_sa_off} + {sa_tmp_eip}]
+"] <= [
+    inner = sym inner_excp_fastcall,
+    bitset = sym GLOBAL_EXCP_STACK_BITSET,
+    sa_tmp_eip = const offset_of!(SigArea, tmp_eip),
+    sa_tmp_esp = const offset_of!(SigArea, tmp_esp),
+    sa_tmp_eax = const offset_of!(SigArea, tmp_eax),
+    sa_tmp_edi = const offset_of!(SigArea, tmp_edi),
+    sa_altstack_top = const offset_of!(SigArea, altstack_top),
+    sa_altstack_bottom = const offset_of!(SigArea, altstack_bottom),
+    sc_saved_eflags = const offset_of!(Sigcontrol, saved_archdep_reg),
+    sc_saved_eip = const offset_of!(Sigcontrol, saved_ip),
+    sc_saved_excp_code = const offset_of!(Sigcontrol, saved_excp_code),
+    tcb_sa_off = const offset_of!(crate::Tcb, os_specific) + offset_of!(RtSigarea, arch),
+    tcb_sc_off = const offset_of!(crate::Tcb, os_specific) + offset_of!(RtSigarea, control),
+    STACK_ALIGN = const 16,
+]);
+
+pub(crate) static GLOBAL_EXCP_STACK_BITSET: AtomicU32 = AtomicU32::new(0);
+
 asmfunction!(__relibc_internal_rlct_clone_ret -> usize: ["
     # Load registers
     pop eax
@@ -353,44 +456,71 @@ unsafe extern "C" {
     fn __relibc_internal_sigentry_crit_first();
     fn __relibc_internal_sigentry_crit_second();
     fn __relibc_internal_sigentry_crit_third();
+    fn __relibc_internal_excpentry_crit_first();
+    fn __relibc_internal_excpentry_crit_second();
 }
 pub unsafe fn arch_pre(stack: &mut SigStack, area: &mut SigArea) -> PosixStackt {
-    if stack.regs.eip == __relibc_internal_sigentry_crit_first as usize {
+    if stack.regs.eip == __relibc_internal_sigentry_crit_first as *const () as usize
+        || stack.regs.eip == __relibc_internal_excpentry_crit_first as *const () as usize
+    {
         let stack_ptr = stack.regs.esp as *const usize;
-        stack.regs.esp = stack_ptr.read();
-        stack.regs.eip = stack_ptr.sub(1).read();
-    } else if stack.regs.eip == __relibc_internal_sigentry_crit_second as usize
-        || stack.regs.eip == __relibc_internal_sigentry_crit_third as usize
+        stack.regs.esp = unsafe { stack_ptr.read() };
+        stack.regs.eip = unsafe { stack_ptr.sub(1).read() };
+    } else if stack.regs.eip == __relibc_internal_sigentry_crit_second as *const () as usize
+        || stack.regs.eip == __relibc_internal_sigentry_crit_third as *const () as usize
+        || stack.regs.eip == __relibc_internal_excpentry_crit_second as *const () as usize
     {
         stack.regs.eip = area.tmp_eip;
     }
-    PosixStackt {
-        sp: stack.regs.esp as *mut (),
-        size: 0,  // TODO
-        flags: 0, // TODO
-    }
+
+    get_sigaltstack(area, stack.regs.esp).into()
+}
+pub fn arch_ret_to_sig(stack: &mut SigStack, control: &Sigcontrol) {
+    let orig_eip = core::mem::replace(
+        &mut stack.regs.eip,
+        __relibc_internal_sigentry as *const () as usize,
+    );
+    control.saved_ip.set(orig_eip);
+    control.saved_archdep_reg.set(stack.regs.eflags);
 }
 #[unsafe(no_mangle)]
 pub unsafe fn manually_enter_trampoline() {
-    let c = &crate::Tcb::current().unwrap().os_specific.control;
+    let c = unsafe { &crate::Tcb::current().unwrap().os_specific.control };
     c.control_flags.store(
         c.control_flags.load(Ordering::Relaxed) | syscall::flag::INHIBIT_DELIVERY.bits(),
         Ordering::Release,
     );
     c.saved_archdep_reg.set(0); // TODO: Just reset DF on x86?
 
-    core::arch::asm!("
-        call 2f
-        jmp 3f
-    2:
-        pop dword ptr gs:[{tcb_sc_off} + {sc_saved_eip}]
-        jmp __relibc_internal_sigentry
-    3:
-    ",
-        tcb_sc_off = const offset_of!(crate::Tcb, os_specific) + offset_of!(RtSigarea, control),
-        sc_saved_eip = const offset_of!(Sigcontrol, saved_ip),
-    );
+    unsafe {
+        core::arch::asm!("
+                call 2f
+                jmp 3f
+            2:
+                pop dword ptr gs:[{tcb_sc_off} + {sc_saved_eip}]
+                jmp __relibc_internal_sigentry
+            3:
+            ",
+            tcb_sc_off = const offset_of!(crate::Tcb, os_specific) + offset_of!(RtSigarea, control),
+            sc_saved_eip = const offset_of!(Sigcontrol, saved_ip),
+        );
+    }
 }
+
+/// map to `si_signo` and `si_code`.
+pub(crate) fn map_err_code(excp: &syscall::Exception) -> (usize, usize) {
+    use redox_protocols::protocol::*;
+    match excp.kind {
+        0  /* divide_by_zero */  => (SIGFPE, 1 /* todo */),
+        3  /* breakpoint */  => (SIGTRAP, 1 /* TRAP_BRKPT */),
+        6  /* invalid_opcode */  => (SIGILL, 1 /* todo */),
+        14  /* page */  => (SIGSEGV, if excp.code & 1 == 0 { 1 /* SEGV_MAPERR */ } else { 2 /* SEGV_ACCERR */ }),
+        17  /* alignment_check */  => (SIGBUS, 1 /* BUS_ADRALN */),
+        18  /* machine_check */  => (SIGBUS, 3 /* BUS_OBJERR */),
+        _  => (SIGABRT, 0 /* todo */),
+    }
+}
+
 /// Get current stack pointer, weak granularity guarantees.
 pub fn current_sp() -> usize {
     let sp: usize;

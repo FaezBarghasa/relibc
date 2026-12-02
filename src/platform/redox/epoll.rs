@@ -1,20 +1,17 @@
 use super::{
-    super::{Pal, PalEpoll, types::*},
+    super::{
+        PalEpoll,
+        types::{c_int, c_uint},
+    },
     Sys,
 };
 
 use crate::{
-    error::{Errno, ResultExt},
-    fs::File,
-    header::{errno::*, fcntl::*, signal::sigset_t, sys_epoll::*},
-    io::prelude::*,
-    platform,
+    error::Errno,
+    header::{bits_sigset_t::sigset_t, errno::*, fcntl::*, sys_epoll::*},
 };
-use core::{mem, slice};
-use syscall::{
-    data::{Event, TimeSpec},
-    flag::EVENT_READ,
-};
+use core::{mem, ptr, slice};
+use syscall::{data::Event, flag::EVENT_READ};
 
 fn epoll_to_event_flags(epoll: c_uint) -> syscall::EventFlags {
     let mut event_flags = syscall::EventFlags::empty();
@@ -27,12 +24,19 @@ fn epoll_to_event_flags(epoll: c_uint) -> syscall::EventFlags {
         event_flags |= syscall::EventFlags::EVENT_WRITE;
     }
 
-    /*TODO: support more EPOLL flags
-    let unsupported = !(EPOLLIN | EPOLLOUT);
-    if epoll & unsupported != 0 {
-        eprintln!("epoll unsupported flags 0x{:X}", epoll & unsupported);
+    if epoll & EPOLLERR != 0 {
+        event_flags |= syscall::EventFlags::EVENT_ERR;
     }
-    */
+
+    if epoll & EPOLLHUP != 0 {
+        event_flags |= syscall::EventFlags::EVENT_HUP;
+    }
+
+    /*TODO: support more EPOLL flags  */
+    let unsupported = !(EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLHUP);
+    if epoll & unsupported != 0 {
+        log::trace!("epoll unsupported flags 0x{:X}", epoll & unsupported);
+    }
 
     event_flags
 }
@@ -48,40 +52,45 @@ fn event_flags_to_epoll(flags: syscall::EventFlags) -> c_uint {
         epoll |= EPOLLOUT;
     }
 
+    if flags.contains(syscall::EventFlags::EVENT_HUP) {
+        epoll |= EPOLLHUP;
+    }
+
+    if flags.contains(syscall::EventFlags::EVENT_ERR) {
+        epoll |= EPOLLERR;
+    }
+
     epoll
 }
 
-impl PalEpoll for Sys {
-    fn epoll_create1(flags: c_int) -> Result<c_int, Errno> {
-        Sys::open(c"/scheme/event".into(), O_RDWR | flags, 0)
-    }
-
-    unsafe fn epoll_ctl(
-        epfd: c_int,
+impl Sys {
+    pub(crate) fn redox_epoll_ctl(
+        epfd: usize,
         op: c_int,
         fd: c_int,
-        event: *mut epoll_event,
+        event: Option<&mut epoll_event>,
     ) -> Result<(), Errno> {
         match op {
             EPOLL_CTL_ADD | EPOLL_CTL_MOD => {
-                Sys::write(
+                let Some(event) = event else {
+                    return Err(Errno(EINVAL));
+                };
+                redox_rt::sys::posix_write(
                     epfd,
                     &Event {
                         id: fd as usize,
-                        flags: unsafe { epoll_to_event_flags((*event).events) },
-                        // NOTE: Danger when using something smaller than 64-bit
-                        // systems. If this is needed, use a box or something
-                        data: unsafe { (*event).data.u64 as usize },
+                        flags: epoll_to_event_flags(event.events),
+                        data: event.data.into(),
                     },
                 )?;
             }
             EPOLL_CTL_DEL => {
-                Sys::write(
+                redox_rt::sys::posix_write(
                     epfd,
                     &Event {
                         id: fd as usize,
                         flags: syscall::EventFlags::empty(),
-                        //TODO: Is data required?
+                        // data is not required
                         data: 0,
                     },
                 )?;
@@ -91,77 +100,104 @@ impl PalEpoll for Sys {
         Ok(())
     }
 
-    unsafe fn epoll_pwait(
-        epfd: c_int,
-        events: *mut epoll_event,
-        maxevents: c_int,
+    pub(crate) fn redox_epoll_pwait(
+        epfd: usize,
+        events: &mut [epoll_event],
         timeout: c_int,
-        _sigset: *const sigset_t,
+        sigmask: Option<&sigset_t>,
     ) -> Result<usize, Errno> {
-        // TODO: sigset
-        assert_eq!(mem::size_of::<epoll_event>(), mem::size_of::<Event>());
+        const { assert!(mem::size_of::<epoll_event>() == mem::size_of::<Event>()) }
 
-        if maxevents <= 0 {
-            return Err(Errno(EINVAL));
+        if timeout != -1 {
+            register_timeout(epfd, timeout)?;
         }
-
-        let timer_opt = if timeout != -1 {
-            let mut timer = File::open(c"/scheme/time/4".into(), O_RDWR)?;
-            Sys::write(
+        let mut callback = || {
+            syscall::read(
                 epfd,
-                &Event {
-                    id: timer.fd as usize,
-                    flags: EVENT_READ,
-                    data: 0,
+                // SAFETY: the const assert guarantees the same size
+                unsafe {
+                    slice::from_raw_parts_mut(
+                        events.as_mut_ptr().cast::<u8>(),
+                        events.len() * mem::size_of::<syscall::Event>(),
+                    )
                 },
-            )?;
-
-            let mut time = TimeSpec::default();
-            let _ = timer
-                .read(&mut time)
-                .map_err(|err| Errno(err.raw_os_error().unwrap_or(EIO)))?;
-            time.tv_sec += (timeout as i64) / 1000;
-            time.tv_nsec += (timeout % 1000) * 1000000;
-            let _ = timer
-                .write(&time)
-                .map_err(|err| Errno(err.raw_os_error().unwrap_or(EIO)))?;
-
-            Some(timer)
-        } else {
-            None
+            )
         };
 
-        let bytes_read = Sys::read(epfd, unsafe {
-            slice::from_raw_parts_mut(
-                events as *mut u8,
-                maxevents as usize * mem::size_of::<syscall::Event>(),
-            )
-        })?;
-        let read = bytes_read as usize / mem::size_of::<syscall::Event>();
+        let bytes_read = if let Some(sigmask) = sigmask {
+            // Allowset is inverse of sigset mask
+            let allowset = !sigmask;
+            redox_rt::signal::callback_or_signal_async(allowset, callback)
+        } else {
+            callback()
+        }?;
 
+        let read = bytes_read as usize / mem::size_of::<syscall::Event>();
+        assert!(read <= events.len());
+
+        let events_ptr = events.as_mut_ptr();
         let mut count = 0;
+
         for i in 0..read {
+            // SAFETY:
+            // We already checked the size and it's aligned
             unsafe {
-                let event_ptr = events.add(i);
-                let target_ptr = events.add(count);
-                let event = *(event_ptr as *mut Event);
-                if let Some(ref timer) = timer_opt {
-                    if event.id as c_int == timer.fd {
-                        // Do not count timer event
-                        continue;
-                    }
+                let event_ptr = events_ptr.add(i) as *const syscall::Event;
+                let event = ptr::read(event_ptr);
+
+                if event.id == syscall::EVENT_TIMEOUT_ID {
+                    continue;
                 }
-                *target_ptr = epoll_event {
-                    events: event_flags_to_epoll(event.flags),
-                    data: epoll_data {
-                        u64: event.data as u64,
-                    },
-                    ..Default::default()
-                };
+                let new_event =
+                    epoll_event::new(event_flags_to_epoll(event.flags), event.data.into());
+                events_ptr.add(count).write(new_event);
                 count += 1;
             }
         }
 
         Ok(count)
     }
+}
+
+impl PalEpoll for Sys {
+    fn epoll_create1(flags: c_int) -> Result<c_int, Errno> {
+        match redox_rt::sys::open("/scheme/event", (O_RDWR | flags) as usize) {
+            Ok(fd) => Ok(fd as c_int),
+            Err(e) => Err(Errno::from(e)),
+        }
+    }
+
+    fn epoll_ctl(
+        epfd: c_int,
+        op: c_int,
+        fd: c_int,
+        event: Option<&mut epoll_event>,
+    ) -> Result<(), Errno> {
+        let epfd = usize::try_from(epfd).map_err(|_| Errno(EBADFD))?;
+        Self::redox_epoll_ctl(epfd, op, fd, event)
+    }
+
+    fn epoll_pwait(
+        epfd: c_int,
+        events: &mut [epoll_event],
+        timeout: c_int,
+        sigmask: Option<&sigset_t>,
+    ) -> Result<usize, Errno> {
+        let epfd = usize::try_from(epfd).map_err(|_| Errno(EBADFD))?;
+        Self::redox_epoll_pwait(epfd, events, timeout, sigmask)
+    }
+}
+
+fn register_timeout(epfd: usize, timeout: i32) -> Result<usize, Errno> {
+    if timeout < 0 {
+        return Err(Errno(EINVAL));
+    }
+    Ok(redox_rt::sys::posix_write(
+        epfd,
+        &Event {
+            id: syscall::EVENT_TIMEOUT_ID,
+            flags: EVENT_READ,
+            data: timeout as usize,
+        },
+    )?)
 }

@@ -5,15 +5,14 @@ use core::{
 
 use crate::{
     c_str::{CStr, CString},
+    casting::CCharPtrToU8Ptr,
     fs::File,
     header::{limits::PATH_MAX, string::strlen},
     io::{BufReader, SeekFrom, prelude::*},
-    platform::{
-        sys::{S_ISGID, S_ISUID},
-        types::*,
-    },
+    platform::{sys::path, types::*},
 };
 
+use redox_path::RedoxStr;
 use redox_rt::{
     RtTcb,
     proc::{ExtraInfo, FdGuard, FdGuardUpper, FexecResult, InterpOverride},
@@ -26,55 +25,39 @@ fn fexec_impl(
     path: &[u8],
     args: &[&[u8]],
     envs: &[&[u8]],
-    total_args_envs_size: usize,
     extrainfo: &ExtraInfo,
     interp_override: Option<InterpOverride>,
 ) -> Result<Infallible> {
-    let memory = FdGuard::open("/scheme/memory", 0)?.to_upper()?;
-
-    let addrspace_selection_fd = match redox_rt::proc::fexec_impl(
-        exec_file,
-        &RtTcb::current().thread_fd(),
-        redox_rt::current_proc_fd(),
-        &memory,
+    let FexecResult::Interp {
         path,
-        args.iter().rev(),
-        envs.iter().rev(),
-        total_args_envs_size,
+        interp_override: new_interp_override,
+    } = redox_rt::proc::fexec_impl(
+        exec_file,
+        RtTcb::current().thread_fd(),
+        redox_rt::current_proc_fd(),
+        path,
+        args,
+        envs,
         extrainfo,
         interp_override,
-    )? {
-        FexecResult::Normal { addrspace_handle } => addrspace_handle,
-        FexecResult::Interp {
-            image_file,
-            path,
-            interp_override: new_interp_override,
-        } => {
-            drop(image_file);
-            drop(memory);
+    )?
+    .unwrap();
 
-            // According to elf(5), PT_INTERP requires that the interpreter path be
-            // null-terminated. Violating this should therefore give the "format error" ENOEXEC.
-            let path_cstr = CStr::from_bytes_with_nul(&path).map_err(|_| Error::new(ENOEXEC))?;
+    if let Some(filetable_fd) = extrainfo.filetable_fd {
+        let _ = redox_rt::sys::close(filetable_fd);
+    }
 
-            return execve(
-                Executable::AtPath(path_cstr),
-                ArgEnv::Parsed {
-                    total_args_envs_size,
-                    args,
-                    envs,
-                },
-                Some(new_interp_override),
-            );
-        }
-    };
-    drop(memory);
+    // According to elf(5), PT_INTERP requires that the interpreter path be
+    // null-terminated. Violating this should therefore give the "format error" ENOEXEC.
+    let path_cstr = CStr::from_bytes_with_nul(&path).map_err(|_| Error::new(ENOEXEC))?;
 
-    // Dropping this FD will cause the address space switch.
-    drop(addrspace_selection_fd);
-
-    unreachable!();
+    execve(
+        Executable::AtPath(path_cstr),
+        ArgEnv::Parsed { args, envs },
+        Some(new_interp_override),
+    )
 }
+
 pub enum ArgEnv<'a> {
     C {
         argv: *const *mut c_char,
@@ -83,7 +66,6 @@ pub enum ArgEnv<'a> {
     Parsed {
         args: &'a [&'a [u8]],
         envs: &'a [&'a [u8]],
-        total_args_envs_size: usize,
     },
 }
 
@@ -99,13 +81,24 @@ pub fn execve(
 ) -> Result<Infallible> {
     // NOTE: We must omit O_CLOEXEC and close manually, otherwise it will be closed before we
     // have even read it!
-    let (mut image_file, arg0) = match exec {
-        Executable::AtPath(path) => (
-            File::open(path, O_RDONLY as c_int).map_err(|_| Error::new(ENOENT))?,
-            path.to_bytes(),
-        ),
-        Executable::InFd { file, arg0 } => (file, arg0),
+    let (image_file, stat, arg0) = match exec {
+        Executable::AtPath(path) => {
+            let Ok(src_fd) = File::open(path, O_RDONLY as c_int) else {
+                return Err(Error::new(ENOENT));
+            };
+
+            let mut src_stat = Stat::default();
+            redox_rt::sys::fstat(*src_fd as usize, &mut src_stat)?;
+
+            (src_fd, src_stat, path.to_bytes())
+        }
+        Executable::InFd { file, arg0 } => {
+            let mut stat = Stat::default();
+            redox_rt::sys::fstat(*file as usize, &mut stat)?;
+            (file, stat, arg0)
+        }
     };
+    let exec_fd_guard = FdGuard::new(image_file.fd as _).to_upper().unwrap();
 
     // With execve now being implemented in userspace, we need to check ourselves that this
     // file is actually executable. While checking for read permission is unnecessary as the
@@ -118,14 +111,12 @@ pub fn execve(
     // TODO: At some point we might have capabilities limiting the ability to allocate
     // executable memory.
 
-    let mut stat = Stat::default();
-    syscall::fstat(*image_file as usize, &mut stat)?;
     let Resugid { ruid, rgid, .. } = redox_rt::sys::posix_getresugid();
 
     let mode = if ruid == stat.st_uid {
-        (stat.st_mode >> 3 * 2) & 0o7
+        (stat.st_mode >> (3 * 2)) & 0o7
     } else if rgid == stat.st_gid {
-        (stat.st_mode >> 3 * 1) & 0o7
+        (stat.st_mode >> 3) & 0o7
     } else {
         stat.st_mode & 0o7
     };
@@ -134,13 +125,12 @@ pub fn execve(
         return Err(Error::new(EPERM));
     }
 
-    let cwd: Box<[u8]> = super::path::clone_cwd().unwrap_or_default().into();
-    let default_scheme: Box<[u8]> = super::path::clone_default_scheme()
-        .unwrap_or_else(|| Box::from("file"))
-        .into();
+    let cwd = super::path::clone_cwd().unwrap_or_default();
 
     // Path to interpreter binary and args if found
-    let (interpreter_path, interpreter_args) = { parse_interpreter(&mut image_file)? };
+    let mut exec_fd_guard = ExecFdGuardWrapper::new(exec_fd_guard);
+    let (interpreter_path, interpreter_args) = { parse_interpreter(&mut exec_fd_guard)? };
+    let mut exec_fd_guard = exec_fd_guard.take();
 
     // Total number of arguments which includes the interpreter if interpreted and its args
     let mut len = 0;
@@ -152,19 +142,37 @@ pub fn execve(
     }
 
     // Count arguments for `exec` which is different from the interpreter's args
+    //
+    // When there's an interpreter, we skip the original `argv[0]` and replace it with the script
+    // path (`arg0`).
     match arg_env {
         ArgEnv::C { argv, .. } => unsafe {
-            while !(*argv.add(len)).is_null() {
-                len += 1;
+            let mut count = 0;
+            let ptr = if interpreter_path.is_some() && !(*argv).is_null() {
+                argv.add(1)
+            } else {
+                argv
+            };
+
+            while !(*ptr.add(count)).is_null() {
+                count += 1;
             }
+            len += count;
         },
-        ArgEnv::Parsed { args, .. } => len = args.len(),
+        ArgEnv::Parsed { args, .. } => {
+            let skip = if interpreter_path.is_some() { 1 } else { 0 };
+            len += args.len().saturating_sub(skip);
+        }
     }
     let mut args: Vec<&[u8]> = Vec::with_capacity(len);
 
     if let Some(interpreter) = &interpreter_path {
-        image_file = File::open(CStr::borrow(&interpreter), O_RDONLY as c_int)
-            .map_err(|_| Error::new(ENOENT))?;
+        exec_fd_guard = FdGuard::new(path::open(
+            RedoxStr::new_from_c(interpreter.as_c_str()).ok_or(Error::new(EINVAL))?,
+            O_RDONLY,
+            true,
+        )?)
+        .to_upper()?;
 
         // Push interpreter to arguments
         args.push(interpreter.as_bytes());
@@ -174,22 +182,29 @@ pub fn execve(
             args.push(args_ref.as_bytes());
         }
     } else {
-        image_file
-            .seek(SeekFrom::Start(0))
+        exec_fd_guard
+            .lseek(0, SEEK_SET)
             .map_err(|_| Error::new(EIO))?;
     }
 
-    let (total_args_envs_size, args, envs): (usize, Vec<_>, Vec<_>) = match arg_env {
+    let (args, envs): (Vec<_>, Vec<_>) = match arg_env {
         ArgEnv::C { mut argv, mut envp } => unsafe {
-            let mut args_envs_size_without_nul = 0;
-
             // Arguments
+            if interpreter_path.is_some() {
+                args.push(arg0);
+                if !(*argv).is_null() {
+                    argv = argv.add(1);
+                }
+            }
+
             while !argv.read().is_null() {
                 let arg = argv.read();
 
                 let len = strlen(arg);
-                args.push(core::slice::from_raw_parts(arg as *const u8, len));
-                args_envs_size_without_nul += len;
+                args.push(core::slice::from_raw_parts(
+                    CCharPtrToU8Ptr::cast_const(arg),
+                    len,
+                ));
                 argv = argv.add(1);
             }
 
@@ -204,84 +219,92 @@ pub fn execve(
                 let env = envp.read();
 
                 let len = strlen(env);
-                envs.push(core::slice::from_raw_parts(env as *const u8, len));
-                args_envs_size_without_nul += len;
+                envs.push(core::slice::from_raw_parts(
+                    CCharPtrToU8Ptr::cast_const(env),
+                    len,
+                ));
                 envp = envp.add(1);
             }
-            (
-                args_envs_size_without_nul + args.len() + envs.len(),
-                args,
-                envs,
-            )
+            (args, envs)
         },
         ArgEnv::Parsed {
             args: new_args,
             envs,
-            total_args_envs_size,
         } => {
-            let prev_size: usize = args.iter().map(|a| a.len()).sum();
-            args.extend(new_args);
-            (total_args_envs_size + prev_size, args, Vec::from(envs))
+            if interpreter_path.is_some() {
+                args.push(arg0);
+                args.extend(new_args.iter().skip(1));
+            } else {
+                args.extend(new_args);
+            }
+            (args, Vec::from(envs))
         }
     };
 
-    // Close all O_CLOEXEC file descriptors. TODO: close_range?
-    {
-        // NOTE: This approach of implementing O_CLOEXEC will not work in multithreaded
-        // scenarios. While execve() is undefined according to POSIX if there exist sibling
-        // threads, it could still be allowed by keeping certain file descriptors and instead
-        // set the active file table.
-        let files_fd = File::new(
-            c_int::try_from(syscall::dup(
-                RtTcb::current().thread_fd().as_raw_fd(),
-                b"filetable",
-            )?)
-            .unwrap(),
-        );
-        for line in BufReader::new(files_fd).lines() {
-            let line = match line {
-                Ok(l) => l,
-                Err(_) => break,
-            };
-            let fd = match line.parse::<usize>() {
-                Ok(f) => f,
-                Err(_) => continue,
-            };
-
-            let flags = syscall::fcntl(fd, F_GETFD, 0)?;
-
-            if flags & O_CLOEXEC == O_CLOEXEC {
-                let _ = syscall::close(fd);
-            }
-        }
-    }
-
-    // TODO: Convert image_file to FdGuard earlier?
-    let exec_fd_guard = FdGuard::new(image_file.fd as usize).to_upper().unwrap();
-    core::mem::forget(image_file);
-
     let sigprocmask = redox_rt::signal::get_sigmask().unwrap();
 
+    let filetable_binary_fd = RtTcb::current()
+        .thread_fd()
+        .dup_into_upper(b"filetable-binary")?;
     let extrainfo = ExtraInfo {
-        cwd: Some(&cwd),
-        default_scheme: Some(&default_scheme),
+        cwd: Some(cwd.as_bytes()),
         sigignmask: redox_rt::signal::get_sigignmask_to_inherit(),
         sigprocmask,
         umask: redox_rt::sys::get_umask(),
         thr_fd: RtTcb::current().thread_fd().as_raw_fd(),
         proc_fd: redox_rt::current_proc_fd().as_raw_fd(),
+        ns_fd: redox_rt::current_namespace_fd().ok(),
+        cwd_fd: super::path::current_dir()
+            .ok()
+            .map(|fd| fd.as_ref().unwrap().fd.as_raw_fd()),
+        filetable_fd: Some(filetable_binary_fd.as_raw_fd()),
+        same_process: true,
     };
+
     fexec_impl(
         exec_fd_guard,
         arg0,
         &args,
         &envs,
-        total_args_envs_size,
         &extrainfo,
         interp_override,
     )
 }
 
+struct ExecFdGuardWrapper {
+    pub fd: FdGuardUpper,
+}
+
+impl ExecFdGuardWrapper {
+    pub fn new(fd: FdGuardUpper) -> Self {
+        Self { fd }
+    }
+    pub fn take(self) -> FdGuardUpper {
+        self.fd
+    }
+}
+
+impl Read for ExecFdGuardWrapper {
+    fn read(&mut self, buf: &mut [u8]) -> crate::io::Result<usize> {
+        self.fd
+            .read(buf)
+            .map_err(|e| crate::io::Error::from_raw_os_error(e.errno))
+    }
+}
+
+impl Seek for ExecFdGuardWrapper {
+    fn seek(&mut self, pos: SeekFrom) -> crate::io::Result<u64> {
+        let (pos, whence) = match pos {
+            SeekFrom::Start(p) => (p as isize, SEEK_SET),
+            SeekFrom::End(p) => (p as isize, SEEK_END),
+            SeekFrom::Current(p) => (p as isize, SEEK_CUR),
+        };
+        match self.fd.lseek(pos, whence) {
+            Ok(pos) => Ok(pos as u64),
+            Err(e) => Err(crate::io::Error::from_raw_os_error(e.errno)),
+        }
+    }
+}
 // Parse the interpreter and its args if `reader` starts with a shebang (#!).
 //
 // # Return
@@ -408,21 +431,29 @@ where
         args_offset.map(NonZeroUsize::get),
         args_offset_u64.map(NonZeroU64::get),
     ) {
-        let len = offset - interp_offset - 1;
-        let len_u64 = offset_u64 - interp_offset_u64 - 1;
+        let len = offset - interp_offset;
+        let len_u64 = offset_u64 - interp_offset_u64;
         let mut args = Vec::with_capacity(len);
 
-        // Eat initial whitespace
-        reader.consume(1);
         reader
             .take(len_u64)
             .read_to_end(&mut args)
             .map_err(|_| Error::new(E2BIG))?;
+
         // Eat '\n'
         reader.consume(1);
 
-        let args = CString::new(args).map_err(|_| Error::new(ENOEXEC))?;
-        Some(args)
+        let mut arg_start = 0;
+        while arg_start < args.len() && (args[arg_start] == b' ' || args[arg_start] == b'\t') {
+            arg_start += 1;
+        }
+
+        if arg_start < args.len() {
+            let args = CString::new(&args[arg_start..]).map_err(|_| Error::new(ENOEXEC))?;
+            Some(args)
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -433,7 +464,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use crate::io::Cursor;
 
     use super::parse_interpreter;
 

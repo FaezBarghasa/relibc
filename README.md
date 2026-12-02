@@ -1,6 +1,6 @@
 # Redox C Library (relibc)
 
-relibc is a portable C standard library written in Rust and is under heavy development, this library contain the following items:
+relibc is a portable C standard library written in Rust and is under heavy development, this library contains the following items:
 
 - C, Linux, BSD functions and extensions
 - POSIX compatibility layer
@@ -83,6 +83,12 @@ sudo dnf install expect
 sudo pacman -S expect
 ```
 
+- Void Linux:
+
+```sh
+sudo xbps-install -S expect
+```
+
 ### Build Relibc
 
 To build the relibc library objects, run the following command:
@@ -118,12 +124,20 @@ Note: Do not edit `relibc` inside `prefix` folder! Do your work on `relibc` fold
 
 ## Tests
 
-This section explain how to build and run the tests.
+Relibc has a test suite that also runs every time a new commit get pushed. You can see `.gitlab-ci.yml` to see how it's being executed. That being said, `./check.sh` is the recommended way to run tests. Here's few examples:
 
-### Build
++ `./check.sh` - Run build, without running the test
++ `./check.sh --test` - Run all tests in x86_64 Redox using Redoxer
++ `./check.sh --test --host` - Run all tests in host (Linux)
++ `./check.sh --test --arch=aarch64` - Run all tests in specified arch
+  - Arch can be `x86_64`, `aarch64`, `i586`, or `riscv64gc`
++ `./check.sh --test=stdio/printf` - Run a single test
+  - Can be combined with `--host` or `--arch`
+  - Will run statically linked test in Linux, dynamically linked in Redox
 
-To build the tests run `make all` on the `tests` folder, it will store the executables at `tests/bins_static`
+Couple of notes:
 
+<<<<<<< HEAD
 If you did changes to your tests, run `make clean all` to rebuild the executables.
 
 ### Redox OS Testing
@@ -155,6 +169,11 @@ If you want to run one test, run the following command:
 ```sh
 tests/bins_static/test-name
 ```
+=======
+- Relibc and its tests will rebuild if files are changed, however switching between arch or host requires you to run `make clean`
+- Redoxer is needed to run tests for Redox without `--host`. You can install it using `cargo install redoxer`
+- Tests can hang, the test runner can anticipate this, assuming the kernel doesn't hang too.
+>>>>>>> upstream/master
 
 ## Issues
 
@@ -162,17 +181,22 @@ tests/bins_static/test-name
 
 The Makefile expects GNU compiler tools prefixed with the platform specifier, as would be present when you installed a cross compiler. Since you are building for your own platform, some Linux distributions (like Manjaro) don't install/symlink the prefixed executables.
 
-An easy fix would be to replace the corresponding lines in the Makefile, e.g.
+An easy fix would be to replace the corresponding lines in `config.mk`, e.g.
 
 ```diff
- ifeq ($(TARGET),x86_64-unknown-linux-gnu)
-        export CC=x86_64-linux-gnu-gcc
--       export LD=x86_64-linux-gnu-ld
--       export AR=x86_64-linux-gnu-ar
+ifeq ($(TARGET),x86_64-unknown-linux-gnu)
+-	export CC=x86_64-linux-gnu-gcc
+-	export LD=x86_64-linux-gnu-ld
+-	export AR=x86_64-linux-gnu-ar
+-	export NM=x86_64-linux-gnu-nm
++       export CC=gcc
 +       export LD=ld
 +       export AR=ar
-        export OBJCOPY=x86_64-linux-gnu-objcopy
- endif
++       export NM=nm
+	export OBJCOPY=objcopy
+	export CPPFLAGS=
+	LD_SO_PATH=lib/ld64.so.1
+endif
 ```
 
 ## Contributing

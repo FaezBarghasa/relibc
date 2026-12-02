@@ -1,145 +1,92 @@
-//! poll implementation for Redox, following http://pubs.opengroup.org/onlinepubs/7908799/xsh/poll.h.html
+//! `poll.h` implementation.
+//!
+//! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/poll.h.html>.
 
-// TODO: set this for entire crate when possible
-#![deny(unsafe_op_in_unsafe_fn)]
-
-use core::{mem, ptr, slice};
+use core::slice;
 
 use crate::{
     error::ResultExt,
-    fs::File,
-    header::{
-        signal::sigset_t,
-        sys_epoll::{
-            EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLNVAL, EPOLLOUT,
-            EPOLLPRI, EPOLLRDBAND, EPOLLRDNORM, EPOLLWRBAND, EPOLLWRNORM, epoll_create1, epoll_ctl,
-            epoll_data, epoll_event, epoll_pwait,
-        },
-        time::timespec,
+    header::{bits_sigset_t::sigset_t, time::timespec},
+    platform::{
+        Pal, Sys,
+        types::{c_int, c_short, c_ulong},
     },
-    platform::types::*,
 };
 
+/// Data other than high-priority data may be read without blocking.
 pub const POLLIN: c_short = 0x001;
+/// High-priority data may be read without blocking.
 pub const POLLPRI: c_short = 0x002;
+/// Normal data may be written without blocking.
 pub const POLLOUT: c_short = 0x004;
+/// An error has occurred (revents only).
 pub const POLLERR: c_short = 0x008;
+/// Device has been disconnected (revents only).
 pub const POLLHUP: c_short = 0x010;
+/// Invalid fd member (revents only).
 pub const POLLNVAL: c_short = 0x020;
+/// Normal data may be read without blocking.
 pub const POLLRDNORM: c_short = 0x040;
+/// Priority data may be read without blocking.
 pub const POLLRDBAND: c_short = 0x080;
+/// Equivalent to POLLOUT.
 pub const POLLWRNORM: c_short = 0x100;
+/// Priority data may be written.
 pub const POLLWRBAND: c_short = 0x200;
 
+/// An unsigned integer type used for the number of file descriptors.
 pub type nfds_t = c_ulong;
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/poll.h.html>.
+///
+/// A structure storing a file descriptor along with input and output flags for poll operations.
 #[repr(C)]
 pub struct pollfd {
+    /// The following descriptor being polled.
     pub fd: c_int,
+    /// The input event flags.
     pub events: c_short,
+    /// The output event flags.
     pub revents: c_short,
 }
 
-pub fn poll_epoll(fds: &mut [pollfd], timeout: c_int, sigmask: *const sigset_t) -> c_int {
-    let event_map = [
-        (POLLIN, EPOLLIN),
-        (POLLPRI, EPOLLPRI),
-        (POLLOUT, EPOLLOUT),
-        (POLLERR, EPOLLERR),
-        (POLLHUP, EPOLLHUP),
-        (POLLNVAL, EPOLLNVAL),
-        (POLLRDNORM, EPOLLRDNORM),
-        (POLLWRNORM, EPOLLWRNORM),
-        (POLLRDBAND, EPOLLRDBAND),
-        (POLLWRBAND, EPOLLWRBAND),
-    ];
-
-    let ep = {
-        let epfd = epoll_create1(EPOLL_CLOEXEC);
-        if epfd < 0 {
-            return -1;
-        }
-        File::new(epfd)
-    };
-
-    for i in 0..fds.len() {
-        let mut pfd = &mut fds[i];
-
-        // Ignore the entry with negative fd, set the revents to 0
-        if pfd.fd < 0 {
-            pfd.revents = 0;
-            continue;
-        }
-
-        let mut event = epoll_event {
-            events: 0,
-            data: epoll_data { u64: i as u64 },
-            ..Default::default()
-        };
-
-        for (p, ep) in event_map.iter() {
-            if pfd.events & p > 0 {
-                event.events |= ep;
-            }
-        }
-
-        pfd.revents = 0;
-
-        if unsafe { epoll_ctl(*ep, EPOLL_CTL_ADD, pfd.fd, &mut event) } < 0 {
-            return -1;
-        }
+impl core::fmt::Debug for pollfd {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{:?}", self.fd)
     }
-
-    let mut events: [epoll_event; 32] = unsafe { mem::zeroed() };
-    let res = unsafe {
-        epoll_pwait(
-            *ep,
-            events.as_mut_ptr(),
-            events.len() as c_int,
-            timeout,
-            sigmask,
-        )
-    };
-    if res < 0 {
-        return -1;
-    }
-
-    for event in events.iter().take(res as usize) {
-        let pi = unsafe { event.data.u64 as usize };
-        // TODO: Error status when fd does not match?
-        if let Some(pfd) = fds.get_mut(pi) {
-            for (p, ep) in event_map.iter() {
-                if event.events & ep > 0 {
-                    pfd.revents |= p;
-                }
-            }
-        }
-    }
-
-    let mut count = 0;
-    for pfd in fds.iter() {
-        if pfd.revents > 0 {
-            count += 1;
-        }
-    }
-    count
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/poll.html>.
+///
+/// Provides applications with a mechanism for multiplexing input/output
+/// over a set of file descriptors.
+///
+/// - The `timeout` parameter represents milliseconds.
+/// - A `timeout` of `-1` is equivalent to passing a null pointer for `tmo_p` to `ppoll`.
+/// - `poll` should behave equivalent to `ppoll` with a null pointer for `sigmask`.
+///
+/// Note: Uses epoll internally.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn poll(fds: *mut pollfd, nfds: nfds_t, timeout: c_int) -> c_int {
+    let fd_buf =
+        unsafe { slice::from_raw_parts_mut(fds, usize::try_from(nfds).expect("within bounds")) };
     trace_expr!(
-        poll_epoll(
-            unsafe { slice::from_raw_parts_mut(fds, nfds as usize) },
-            timeout,
-            ptr::null_mut()
-        ),
-        "poll({:p}, {}, {})",
-        fds,
-        nfds,
+        Sys::poll(fd_buf, timeout).or_minus_one_errno(),
+        "poll({:?}, {})",
+        fd_buf,
         timeout,
     )
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/ppoll.html>.
+///
+/// Provides applications with a mechanism for multiplexing input/output
+/// over a set of file descriptors.
+///
+/// - The `tmo_p` parameter is the timeout as represented by a `timespec` struct.
+/// - Passing a null pointer for timeout is equivalent to `-1` for `timeout` to `poll`.
+///
+/// Note: Uses epoll internally.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ppoll(
     fds: *mut pollfd,
@@ -147,22 +94,15 @@ pub unsafe extern "C" fn ppoll(
     tmo_p: *const timespec,
     sigmask: *const sigset_t,
 ) -> c_int {
-    let timeout = if tmo_p.is_null() {
-        -1
-    } else {
-        let tmo = unsafe { &*tmo_p };
-        //TODO: handle overflow
-        ((tmo.tv_sec as c_int) * 1000) + ((tmo.tv_nsec as c_int) / 1000000)
-    };
+    let fd_buf =
+        unsafe { slice::from_raw_parts_mut(fds, usize::try_from(nfds).expect("within bounds")) };
     trace_expr!(
-        poll_epoll(
-            unsafe { slice::from_raw_parts_mut(fds, nfds as usize) },
-            timeout,
-            sigmask
-        ),
-        "ppoll({:p}, {}, {:p}, {:p})",
-        fds,
-        nfds,
+        Sys::ppoll(fd_buf, unsafe { tmo_p.as_ref() }, unsafe {
+            sigmask.as_ref()
+        })
+        .or_minus_one_errno(),
+        "ppoll({:?}, {:p}, {:p})",
+        fd_buf,
         tmo_p,
         sigmask
     )

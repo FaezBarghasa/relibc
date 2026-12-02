@@ -1,8 +1,13 @@
+use core::{mem, ptr};
+
 use super::{Sys, e_raw};
 use crate::{
     error::Result,
-    header::{signal::sigset_t, sys_epoll::epoll_event},
-    platform::{PalEpoll, types::*},
+    header::{bits_sigset_t::sigset_t, sys_epoll::epoll_event},
+    platform::{
+        PalEpoll,
+        types::{c_int, size_t},
+    },
 };
 
 impl PalEpoll for Sys {
@@ -10,28 +15,35 @@ impl PalEpoll for Sys {
         Ok(unsafe { e_raw(syscall!(EPOLL_CREATE1, flags))? as c_int })
     }
 
-    unsafe fn epoll_ctl(epfd: c_int, op: c_int, fd: c_int, event: *mut epoll_event) -> Result<()> {
+    fn epoll_ctl(epfd: c_int, op: c_int, fd: c_int, event: Option<&mut epoll_event>) -> Result<()> {
         unsafe {
-            e_raw(syscall!(EPOLL_CTL, epfd, op, fd, event))?;
+            e_raw(syscall!(
+                EPOLL_CTL,
+                epfd,
+                op,
+                fd,
+                event.map(ptr::from_mut).unwrap_or(ptr::null_mut())
+            ))?;
         }
         Ok(())
     }
 
-    unsafe fn epoll_pwait(
+    fn epoll_pwait(
         epfd: c_int,
-        events: *mut epoll_event,
-        maxevents: c_int,
+        events: &mut [epoll_event],
         timeout: c_int,
-        sigmask: *const sigset_t,
+        sigmask: Option<&sigset_t>,
     ) -> Result<usize> {
+        let sigsetsize: size_t = mem::size_of::<sigset_t>();
         unsafe {
             e_raw(syscall!(
                 EPOLL_PWAIT,
                 epfd,
-                events,
-                maxevents,
+                events.as_mut_ptr(),
+                events.len(),
                 timeout,
-                sigmask
+                sigmask.map(ptr::from_ref).unwrap_or(ptr::null()),
+                sigsetsize
             ))
         }
     }

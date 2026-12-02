@@ -1,111 +1,53 @@
-//! sys/uio implementation for Redox, following http://pubs.opengroup.org/onlinepubs/007904875/basedefs/sys/uio.h.html
-
-use alloc::vec::Vec;
-use core::slice;
+//! `sys/uio.h` implementation.
+//!
+//! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/sys_uio.h.html>.
 
 use crate::{
-    header::{errno, unistd},
-    platform::{self, types::*},
+    error::ResultExt,
+    header::{errno, limits::IOV_MAX},
+    platform::{
+        self, Pal, Sys,
+        types::{c_int, ssize_t},
+    },
 };
 
-pub const IOV_MAX: c_int = 1024;
+pub use crate::header::bits_iovec::{gather, iovec, scatter};
 
-#[repr(C)]
-#[derive(Debug, CheckVsLibcCrate)]
-pub struct iovec {
-    pub iov_base: *mut c_void,
-    pub iov_len: size_t,
-}
-
-impl iovec {
-    unsafe fn to_slice(&self) -> &mut [u8] {
-        slice::from_raw_parts_mut(self.iov_base as *mut u8, self.iov_len as usize)
-    }
-}
-
-unsafe fn gather(iovs: &[iovec]) -> Vec<u8> {
-    let mut vec = Vec::new();
-    for iov in iovs.iter() {
-        vec.extend_from_slice(iov.to_slice());
-    }
-    vec
-}
-
-unsafe fn scatter(iovs: &[iovec], vec: Vec<u8>) {
-    let mut i = 0;
-    for iov in iovs.iter() {
-        let slice = iov.to_slice();
-        slice.copy_from_slice(&vec[i..][..slice.len()]);
-        i += slice.len();
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn preadv(
-    fd: c_int,
-    iov: *const iovec,
-    iovcnt: c_int,
-    offset: off_t,
-) -> ssize_t {
-    if iovcnt < 0 || iovcnt > IOV_MAX {
-        platform::ERRNO.set(errno::EINVAL);
-        return -1;
-    }
-
-    let iovs = slice::from_raw_parts(iov, iovcnt as usize);
-    let mut vec = gather(iovs);
-
-    let ret = unistd::pread(fd, vec.as_mut_ptr() as *mut c_void, vec.len(), offset);
-
-    scatter(iovs, vec);
-
-    ret
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pwritev(
-    fd: c_int,
-    iov: *const iovec,
-    iovcnt: c_int,
-    offset: off_t,
-) -> ssize_t {
-    if iovcnt < 0 || iovcnt > IOV_MAX {
-        platform::ERRNO.set(errno::EINVAL);
-        return -1;
-    }
-
-    let iovs = slice::from_raw_parts(iov, iovcnt as usize);
-    let vec = gather(iovs);
-
-    unistd::pwrite(fd, vec.as_ptr() as *const c_void, vec.len(), offset)
-}
-
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/readv.html>.
+///
+/// Equivalent to `read()` but places the input data into the `iovcnt` buffers
+/// specified by the members of the `iov` array.
+///
+/// When successful, returns a non-negative number indicating the number of
+/// bytes actually read. Upon failure, returns `-1`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn readv(fd: c_int, iov: *const iovec, iovcnt: c_int) -> ssize_t {
-    if iovcnt < 0 || iovcnt > IOV_MAX {
+    if !(0..=IOV_MAX).contains(&iovcnt) {
         platform::ERRNO.set(errno::EINVAL);
         return -1;
     }
 
-    let iovs = slice::from_raw_parts(iov, iovcnt as usize);
-    let mut vec = gather(iovs);
-
-    let ret = unistd::read(fd, vec.as_mut_ptr() as *mut c_void, vec.len());
-
-    scatter(iovs, vec);
-
-    ret
+    unsafe { Sys::readv(fd, iov, iovcnt) }
+        .map(|n| n as ssize_t)
+        .or_minus_one_errno()
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/writev.html>.
+///
+/// Equivalent to `write()` but shall gather output data from the `iovcnt`
+/// buffers specified by the members of the `iov` array.
+///
+/// When successful, returns a non-negative number indicating the number of
+/// bytes actually written to the file associated with `fildes`. Upon failure,
+/// returns `-1`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn writev(fd: c_int, iov: *const iovec, iovcnt: c_int) -> ssize_t {
-    if iovcnt < 0 || iovcnt > IOV_MAX {
+    if !(0..=IOV_MAX).contains(&iovcnt) {
         platform::ERRNO.set(errno::EINVAL);
         return -1;
     }
 
-    let iovs = slice::from_raw_parts(iov, iovcnt as usize);
-    let vec = gather(iovs);
-
-    unistd::write(fd, vec.as_ptr() as *const c_void, vec.len())
+    unsafe { Sys::writev(fd, iov, iovcnt) }
+        .map(|n| n as ssize_t)
+        .or_minus_one_errno()
 }

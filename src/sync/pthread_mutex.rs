@@ -19,10 +19,13 @@ use core::{
 use crate::{
     error::Errno,
     header::{errno::*, pthread::*, time::timespec},
-    pthread::*,
 };
 
+<<<<<<< HEAD
 use crate::platform::{types::*, Pal, Sys};
+=======
+use crate::platform::{Pal, Sys, types::c_int};
+>>>>>>> upstream/master
 
 use super::FutexWaitResult;
 
@@ -66,7 +69,7 @@ const RECURSIVE_COUNT_MAX_INCLUSIVE: u32 = u32::MAX;
 const SPIN_COUNT: usize = 1000;
 
 impl RlctMutex {
-    pub(crate) fn new(attr: &RlctMutexAttr) -> Result<Self, Errno> {
+    pub(crate) const fn new(attr: &RlctMutexAttr) -> Result<Self, Errno> {
         let RlctMutexAttr {
             prioceiling: _,
             protocol: _,
@@ -98,10 +101,18 @@ impl RlctMutex {
     }
 
     pub fn prioceiling(&self) -> Result<c_int, Errno> {
+<<<<<<< HEAD
+=======
+        todo_skip!(0, "pthread_getprioceiling: not implemented");
+>>>>>>> upstream/master
         Ok(0)
     }
 
     pub fn replace_prioceiling(&self, _: c_int) -> Result<c_int, Errno> {
+<<<<<<< HEAD
+=======
+        todo_skip!(0, "pthread_setprioceiling: not implemented");
+>>>>>>> upstream/master
         Ok(0)
     }
 
@@ -110,6 +121,7 @@ impl RlctMutex {
     /// This function is called by the new owner after receiving EOWNERDEAD
     /// to indicate that the protected data has been repaired and is consistent.
     pub fn make_consistent(&self) -> Result<(), Errno> {
+<<<<<<< HEAD
         let this_thread = os_tid_invalid_after_fork();
         let current_state = self.inner.load(Ordering::Acquire);
 
@@ -134,6 +146,10 @@ impl RlctMutex {
             Ok(_) => Ok(()),
             Err(_) => Err(Errno(EINVAL)),
         }
+=======
+        todo_skip!(0, "pthread robust mutexes: not implemented");
+        Ok(())
+>>>>>>> upstream/master
     }
 
     /// Add this mutex to the current thread's robust list
@@ -208,8 +224,14 @@ impl RlctMutex {
     fn lock_inner(&self, deadline: Option<&timespec>) -> Result<(), Errno> {
         let this_thread = os_tid_invalid_after_fork();
 
+<<<<<<< HEAD
         // Fast path: spin trying to acquire
         for _ in 0..SPIN_COUNT {
+=======
+        //let mut spins_left = SPIN_COUNT;
+
+        loop {
+>>>>>>> upstream/master
             let result = self.inner.compare_exchange_weak(
                 STATE_UNLOCKED,
                 this_thread,
@@ -480,8 +502,15 @@ fn os_tid_invalid_after_fork() -> u32 {
     if value == 0 {
         let tid = Sys::gettid();
         assert_ne!(tid, -1, "failed to obtain current thread ID");
+<<<<<<< HEAD
         CACHED_OS_TID_INVALID_AFTER_FORK.set(tid as u32);
         tid as u32
+=======
+
+        CACHED_OS_TID_INVALID_AFTER_FORK.set(tid.cast_unsigned());
+
+        tid.cast_unsigned()
+>>>>>>> upstream/master
     } else {
         value
     }

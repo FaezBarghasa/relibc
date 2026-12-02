@@ -1,43 +1,75 @@
 use alloc::{
+<<<<<<< HEAD
     collections::{BTreeMap, VecDeque},
     rc::Rc,
+=======
+    borrow::Cow,
+    collections::BTreeMap,
+>>>>>>> upstream/master
     string::{String, ToString},
     sync::{Arc, Weak},
     vec::Vec,
 };
+use object::elf;
+#[cfg(not(target_arch = "x86"))]
 use object::{
+<<<<<<< HEAD
     elf,
+=======
+    NativeEndian,
+>>>>>>> upstream/master
     read::elf::{Rela as _, Sym},
     NativeEndian, SymbolIndex,
 };
 
-use core::{
-    cell::RefCell,
-    ptr::{self, NonNull},
-};
+use core::ptr;
 
 use crate::{
     c_str::{CStr, CString},
     error::Errno,
     header::{
         dl_tls::{__tls_get_addr, dl_tls_index},
-        fcntl, sys_mman,
+        dlfcn::Dl_info_t,
+        fcntl,
+        link::{dl_iterate_phdr_callback, dl_phdr_info},
+        sys_mman,
         unistd::F_OK,
     },
+<<<<<<< HEAD
     ld_so::dso::{resolve_sym, SymbolBinding},
     out::Out,
     platform::{
         types::{c_int, c_uint, c_void},
         Pal, Sys,
+=======
+    ld_so::{
+        debug::LinkMapGuard,
+        dso::{Dyn, ElfFile, MemoryMapHandle, SymbolBinding},
+    },
+    out::Out,
+    platform::{
+        Pal, Sys,
+        types::{c_int, c_void},
+>>>>>>> upstream/master
     },
     sync::rwlock::RwLock,
 };
 
+#[cfg(not(target_arch = "x86"))]
+use crate::{ld_so::dso::resolve_sym, platform::types::c_uint};
+
+#[cfg(not(target_arch = "x86"))]
+use super::dso::Rela;
 use super::{
     access::accessible,
+<<<<<<< HEAD
     callbacks::LinkerCallbacks,
     debug::{RTLDState, _dl_debug_state, _r_debug},
     dso::{ProgramHeader, Rela, DSO},
+=======
+    debug::{_dl_debug_state, _r_debug, RTLDState},
+    dso::{DSO, ProgramHeader},
+>>>>>>> upstream/master
     tcb::{Master, Tcb},
     PATH_SEP,
 };
@@ -91,7 +123,13 @@ impl MmapFile {
         let mut stat = crate::header::sys_stat::stat::default();
         Sys::fstat(fd, Out::from_mut(&mut stat))?;
 
-        let size = stat.st_size as usize;
+        Self::from_fd(
+            fd,
+            usize::try_from(stat.st_size).expect("st_size should be a positive value"),
+        )
+    }
+
+    fn from_fd(fd: i32, size: usize) -> core::result::Result<Self, Errno> {
         let ptr = unsafe {
             Sys::mmap(
                 ptr::null_mut(),
@@ -106,8 +144,28 @@ impl MmapFile {
         Ok(Self { fd, ptr, size })
     }
 
+    fn anonymous(size: usize) -> core::result::Result<Self, Errno> {
+        let ptr = unsafe {
+            Sys::mmap(
+                ptr::null_mut(),
+                size,
+                sys_mman::PROT_READ | sys_mman::PROT_WRITE,
+                sys_mman::MAP_PRIVATE | sys_mman::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        }?;
+
+        Ok(Self { fd: -1, ptr, size })
+    }
+
     fn data(&self) -> &[u8] {
         unsafe { core::slice::from_raw_parts(self.ptr.cast::<u8>(), self.size) }
+    }
+
+    #[expect(clippy::mut_from_ref)]
+    fn as_mut_slice(&self) -> &mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.ptr.cast::<u8>(), self.size) }
     }
 }
 
@@ -115,7 +173,9 @@ impl Drop for MmapFile {
     fn drop(&mut self) {
         unsafe {
             Sys::munmap(self.ptr, self.size).unwrap();
-            Sys::close(self.fd).unwrap();
+            if self.fd != -1 {
+                Sys::close(self.fd).unwrap();
+            }
         }
     }
 }
@@ -276,7 +336,7 @@ impl Scope {
     fn debug(&self) {
         match self {
             Self::Global { objs } => {
-                println!(
+                eprintln!(
                     "[@global] {:?}",
                     objs.iter()
                         .map(|x| x.upgrade().unwrap().name.clone())
@@ -286,48 +346,13 @@ impl Scope {
 
             Self::Local { owner, objs } => {
                 let owner = owner.as_ref().unwrap().upgrade().unwrap();
-                println!(
+                eprintln!(
                     "[{}] {:?}",
                     owner.name,
                     objs.iter().map(|x| x.name.clone()).collect::<Vec<_>>()
                 )
             }
         }
-    }
-}
-
-// Used by dlfcn.h
-//
-// We need this as the handle must be created and destroyed with the dynamic
-// linker's allocator.
-pub struct ObjectHandle(*const DSO);
-
-impl ObjectHandle {
-    #[inline]
-    fn new(obj: Arc<DSO>) -> Self {
-        Self(Arc::into_raw(obj))
-    }
-
-    #[inline]
-    fn into_inner(self) -> Arc<DSO> {
-        unsafe { Arc::from_raw(self.0) }
-    }
-
-    #[inline]
-    pub fn as_ptr(&self) -> *const c_void {
-        self.0.cast()
-    }
-
-    #[inline]
-    pub fn from_ptr(ptr: *const c_void) -> Option<Self> {
-        NonNull::new(ptr as *mut DSO).map(|ptr| Self(ptr.as_ptr()))
-    }
-}
-
-impl AsRef<DSO> for ObjectHandle {
-    #[inline]
-    fn as_ref(&self) -> &DSO {
-        unsafe { &*self.0 }
     }
 }
 
@@ -340,12 +365,14 @@ bitflags::bitflags! {
         const SEARCH = 1 << 2;
         /// Display scope information.
         const SCOPES = 1 << 3;
+        /// Load debugging symbols into memory.
+        const SYMBOLS = 1 << 4;
     }
 }
 
 #[derive(Default)]
 pub struct Config {
-    debug_flags: DebugFlags,
+    pub debug_flags: DebugFlags,
     library_path: Option<String>,
     /// Resolve symbols at program startup.
     bind_now: bool,
@@ -362,6 +389,7 @@ impl Config {
                         "load" => DebugFlags::LOAD,
                         "search" => DebugFlags::SEARCH,
                         "scopes" => DebugFlags::SCOPES,
+                        "symbols" => DebugFlags::SYMBOLS,
                         "all" => DebugFlags::all(),
                         _ => {
                             eprintln!("[ld.so]: unknown debug flag '{}'", opt);
@@ -373,7 +401,6 @@ impl Config {
                 flags
             })
             .unwrap_or(DebugFlags::empty());
-
         Self {
             debug_flags,
             library_path: env.get("LD_LIBRARY_PATH").cloned(),
@@ -385,38 +412,55 @@ impl Config {
     }
 }
 
+pub struct Me {
+    pub base: *const u8,
+    pub phdrs: &'static [ProgramHeader],
+    pub dyns: &'static [Dyn],
+    pub link: Option<LinkMapGuard>,
+    pub mmap_symbols: Option<MemoryMapHandle>,
+}
+
 pub struct Linker {
     config: Config,
+
+    me: Me,
 
     next_object_id: usize,
     next_tls_module_id: usize,
     tls_size: usize,
     objects: BTreeMap<usize, Arc<DSO>>,
     name_to_object_id_map: BTreeMap<String, usize>,
+<<<<<<< HEAD
     library_cache: BTreeMap<String, String>,
     pub cbs: Rc<RefCell<LinkerCallbacks>>,
+=======
+>>>>>>> upstream/master
 }
 
 const ROOT_ID: usize = 1;
 
 impl Linker {
-    pub fn new(config: Config) -> Self {
+    pub fn new(me: Me, config: Config) -> Self {
         Self {
+            me,
             config,
             next_object_id: ROOT_ID,
             next_tls_module_id: 1,
             tls_size: 0,
             objects: BTreeMap::new(),
             name_to_object_id_map: BTreeMap::new(),
+<<<<<<< HEAD
             library_cache: BTreeMap::new(),
             cbs: Rc::new(RefCell::new(LinkerCallbacks::new())),
+=======
+>>>>>>> upstream/master
         }
     }
 
     pub fn load_program(&mut self, path: &str, base_addr: Option<usize>) -> Result<usize> {
         let dso = self.load_object(
             path,
-            &None,
+            None,
             base_addr,
             false,
             if self.config.bind_now {
@@ -435,8 +479,8 @@ impl Linker {
         resolve: Resolve,
         scope: ScopeKind,
         noload: bool,
-    ) -> Result<ObjectHandle> {
-        trace!(
+    ) -> Result<Arc<DSO>> {
+        log::trace!(
             "[ld.so] load_library(name={:?}, resolve={:#?}, scope={:#?}, noload={})",
             name,
             resolve,
@@ -444,6 +488,7 @@ impl Linker {
             noload
         );
 
+<<<<<<< HEAD
         if noload && resolve == Resolve::Now {
             // Do not perform lazy binding anymore.
             // * Check if loaded with Resolve::Now and if so, early return.
@@ -456,6 +501,9 @@ impl Linker {
         }
 
         match name {
+=======
+        let object = match name {
+>>>>>>> upstream/master
             Some(name) => {
                 if let Some(id) = self.name_to_object_id_map.get(name) {
                     let obj = self.objects.get(id).unwrap();
@@ -474,16 +522,17 @@ impl Linker {
                         self.scope_debug();
                     }
 
-                    Ok(ObjectHandle::new(obj.clone()))
+                    Ok(obj.clone())
                 } else if !noload {
-                    let parent_runpath = &self
+                    let parent_runpath = self
                         .objects
                         .get(&ROOT_ID)
-                        .and_then(|parent| parent.runpath().map(|path| path.to_string()));
+                        .and_then(|parent| parent.runpath())
+                        .map(|s| s.to_string());
 
-                    Ok(ObjectHandle::new(self.load_object(
+                    Ok(self.load_object(
                         name,
-                        parent_runpath,
+                        parent_runpath.as_deref(),
                         None,
                         true,
                         if self.config.bind_now {
@@ -492,29 +541,30 @@ impl Linker {
                             resolve
                         },
                         scope,
-                    )?))
+                    )?)
                 } else {
-                    // FIXME: LoadError?
-                    // Err(Error::Malformed(format!(
-                    //     "object '{}' has not yet been loaded",
-                    //     name
-                    // )))
-                    Ok(ObjectHandle(ptr::null()))
+                    Err(DlError::NotFound)
                 }
             }
 
             None => match self.objects.get(&ROOT_ID) {
-                Some(obj) => Ok(ObjectHandle::new(obj.clone())),
+                Some(obj) => Ok(obj.clone()),
                 None => Err(DlError::NotFound),
             },
+        }?;
+
+        if resolve == Resolve::Now || self.config.bind_now {
+            self.promote_bind_now(&object)?;
         }
+
+        Ok(object)
     }
 
-    pub fn get_sym(&self, handle: Option<ObjectHandle>, name: &str) -> Option<*mut c_void> {
+    pub fn get_sym(&self, handle: Option<&DSO>, name: &str) -> Option<*mut c_void> {
         let guard;
 
-        if let Some(handle) = handle.as_ref() {
-            handle.as_ref().scope()
+        if let Some(handle) = handle {
+            handle.scope()
         } else {
             guard = GLOBAL_SCOPE.read();
             &guard
@@ -529,18 +579,73 @@ impl Linker {
                     ti_offset: symbol.value,
                 };
 
-                unsafe { __tls_get_addr(&mut tls_index) }
+                unsafe { __tls_get_addr(&raw mut tls_index) }
             }
         })
     }
 
-    pub fn unload(&mut self, handle: ObjectHandle) {
-        let obj = handle.into_inner();
+    pub fn dladdr(&self, addr: *const c_void, info: Option<&mut Dl_info_t>) -> bool {
+        let addr_val = addr as usize;
+
+        let Some(obj) = self.objects.values().find(|obj| obj.is_in_range(addr_val)) else {
+            return false;
+        };
+
+        let Some(info) = info else {
+            return true;
+        };
+
+        info.dli_fname = obj.path_c.as_ptr();
+        info.dli_fbase = obj.base as *mut c_void;
+
+        if let Some((sym_name, sym_addr)) = obj.find_sym(addr_val) {
+            info.dli_sname = sym_name;
+            info.dli_saddr = sym_addr as *mut c_void;
+        } else {
+            info.dli_sname = ptr::null();
+            info.dli_saddr = ptr::null_mut();
+        }
+
+        true
+    }
+
+    pub unsafe fn dl_iterate_phdr(
+        &self,
+        callback: dl_iterate_phdr_callback,
+        data: *mut c_void,
+    ) -> c_int {
+        let Some(cb) = callback else {
+            return 0;
+        };
+        for obj in self.objects.values() {
+            let mut info = dl_phdr_info {
+                dlpi_addr: if obj.pie { obj.base as usize } else { 0 },
+                dlpi_name: obj.path_c.as_ptr(),
+                dlpi_phdr: obj.phdrs,
+                dlpi_phnum: obj.phnum as u16,
+                // TODO
+                dlpi_adds: 0,
+                dlpi_subs: 0,
+                dlpi_tls_modid: 0,
+                dlpi_tls_data: ptr::null_mut(),
+            };
+
+            let res = unsafe { cb(&raw mut info, core::mem::size_of::<dl_phdr_info>(), data) };
+
+            if res != 0 {
+                return res;
+            }
+        }
+
+        0
+    }
+
+    pub fn unload(&mut self, obj: Arc<DSO>) {
         if !obj.dlopened {
             return;
         }
 
-        trace!(
+        log::trace!(
             "[ld.so] unloading {} (sc={}, wc={})",
             obj.name,
             Arc::strong_count(&obj),
@@ -561,12 +666,11 @@ impl Linker {
 
             let _ = self.objects.remove(&obj.id).unwrap();
             for dep in obj.dependencies() {
-                self.unload(ObjectHandle::new(
-                    self.objects
-                        .get(self.name_to_object_id_map.get(*dep).unwrap())
-                        .unwrap()
-                        .clone(),
-                ));
+                if let Some(name) = self.name_to_object_id_map.get(*dep)
+                    && let Some(object_name) = self.objects.get(name)
+                {
+                    self.unload(object_name.clone());
+                }
             }
             self.name_to_object_id_map.remove(&obj.name);
             assert!(Arc::strong_count(&obj) == 1);
@@ -578,14 +682,16 @@ impl Linker {
 
     pub fn fini(&self) {
         for obj in self.objects.values() {
-            obj.run_fini();
+            unsafe {
+                obj.run_fini();
+            }
         }
     }
 
     fn load_object(
         &mut self,
         path: &str,
-        runpath: &Option<String>,
+        runpath: Option<&str>,
         base_addr: Option<usize>,
         dlopened: bool,
         resolve: Resolve,
@@ -598,7 +704,7 @@ impl Linker {
             Resolve::Now
         };
 
-        _r_debug.lock().state = RTLDState::RT_ADD;
+        _r_debug.lock().state = RTLDState::RtAdd;
         _dl_debug_state();
 
         let mut new_objects = Vec::new();
@@ -614,10 +720,6 @@ impl Linker {
             &mut tcb_masters,
             scope,
         )?;
-
-        for (i, obj) in new_objects.iter().enumerate() {
-            obj.relocate(&objects_data[i], resolve).unwrap();
-        }
 
         unsafe {
             if !dlopened {
@@ -638,14 +740,18 @@ impl Linker {
                     let new_tcb_len = new_tcb.generic.tcb_len;
 
                     // Unmap just the TCB page.
-                    Sys::munmap(new_tcb as *mut Tcb as *mut c_void, syscall::PAGE_SIZE).unwrap();
+                    Sys::munmap(
+                        core::ptr::from_mut::<Tcb>(new_tcb).cast::<c_void>(),
+                        syscall::PAGE_SIZE,
+                    )
+                    .unwrap();
 
                     let new_addr = ptr::addr_of!(*new_tcb) as usize;
 
                     assert_eq!(
                         syscall::syscall5(
                             syscall::SYS_MREMAP,
-                            old_tcb as *mut Tcb as usize,
+                            core::ptr::from_mut::<Tcb>(old_tcb) as usize,
                             syscall::PAGE_SIZE,
                             new_addr,
                             syscall::PAGE_SIZE,
@@ -666,7 +772,11 @@ impl Linker {
                     new_tcb.generic.tcb_len = new_tcb_len;
 
                     drop(_guard);
-                    (new_tcb, old_tcb as *mut Tcb as *mut c_void, thr_fd)
+                    (
+                        new_tcb,
+                        core::ptr::from_mut::<Tcb>(old_tcb).cast::<c_void>(),
+                        thr_fd,
+                    )
                 };
 
                 #[cfg(not(target_os = "redox"))]
@@ -707,7 +817,7 @@ impl Linker {
                 tcb.copy_masters().map_err(|_| DlError::Malformed)?;
                 tcb.activate(
                     #[cfg(target_os = "redox")]
-                    thr_fd,
+                    Some(thr_fd),
                 );
 
                 #[cfg(target_os = "redox")]
@@ -723,12 +833,20 @@ impl Linker {
             }
         }
 
+        for (i, obj) in new_objects.iter().enumerate() {
+            obj.relocate(objects_data[i].as_deref(), resolve).unwrap();
+        }
+
         for obj in new_objects.into_iter() {
+            // SAFETY: `obj` and its dependencies have been successfuly loaded.
+            unsafe {
+                obj.mark_ready();
+            }
             self.run_init(&obj);
             self.register_object(obj);
         }
 
-        _r_debug.lock().state = RTLDState::RT_CONSISTENT;
+        _r_debug.lock().state = RTLDState::RtConsistent;
         _dl_debug_state();
 
         Ok(loaded_dso)
@@ -739,17 +857,52 @@ impl Linker {
         self.objects.insert(obj.id, obj);
     }
 
+<<<<<<< HEAD
     fn load_objects_bfs<'a>(
+=======
+    pub fn load_my_symbols(&mut self) {
+        if !self.config.debug_flags.contains(DebugFlags::SYMBOLS) {
+            return;
+        }
+        let file = self
+            .search_object("/lib/libc.so.6", None)
+            .ok()
+            .and_then(|s| self.read_file(&s).ok());
+        if let Some(data) = file.as_ref().map(|s| s.data())
+            && let Some(link) = self.me.link.as_mut()
+            && let Ok(elf) = ElfFile::parse(data)
+        {
+            self.me.mmap_symbols = DSO::map_debug_symbols_raw(link, &elf, data)
+        }
+    }
+
+    /// Loads the specified object and all of its dependencies.
+    ///
+    /// `new_objects` contains any new objects that were loaded. Order is
+    /// reverse of how the scope is populated.
+    ///
+    /// The scope is populated such that the loaded objects are in breadth-first
+    /// order. This means that first the requested object is added to the scope,
+    /// and then its dependencies are added in the order of their respective
+    /// `DT_NEEDED` entries in the requested object. This is done recursively
+    /// until all dependencies have been loaded.
+    ///
+    /// If a dependency has already been loaded, it is *not* added to the scope
+    /// nor to `new_objects`.
+    #[expect(clippy::too_many_arguments)]
+    fn load_objects_recursive(
+>>>>>>> upstream/master
         &mut self,
         name: &str,
-        parent_runpath: &Option<String>,
+        parent_runpath: Option<&str>,
         base_addr: Option<usize>,
         dlopened: bool,
         new_objects: &mut Vec<Arc<DSO>>,
-        objects_data: &mut Vec<Vec<ProgramHeader>>,
+        objects_data: &mut Vec<Option<Vec<ProgramHeader>>>,
         tcb_masters: &mut Vec<Master>,
         scope_kind: ScopeKind,
     ) -> Result<Arc<DSO>> {
+<<<<<<< HEAD
         let mut queue = VecDeque::new();
         queue.push_back(name.to_string());
 
@@ -758,10 +911,105 @@ impl Linker {
         while let Some(name) = queue.pop_front() {
             if self.name_to_object_id_map.contains_key(&name) {
                 continue;
+=======
+        // fixme: double lookup slow
+        if let Some(id) = self.name_to_object_id_map.get(name) {
+            if let Some(obj) = self.objects.get(id) {
+                if let Some(scope) = dependent_scope {
+                    scope.add(obj);
+                    if scope_kind == ScopeKind::Global {
+                        GLOBAL_SCOPE.write().add(obj);
+                    }
+                } else if scope_kind == ScopeKind::Global {
+                    GLOBAL_SCOPE.write().add(obj);
+                }
+                return Ok(obj.clone());
+            }
+        } else if let Some(obj) = new_objects.iter().find(|o| o.name == name) {
+            if let Some(scope) = dependent_scope {
+                scope.add(obj);
+                if scope_kind == ScopeKind::Global {
+                    GLOBAL_SCOPE.write().add(obj);
+                }
+            } else if scope_kind == ScopeKind::Global {
+                GLOBAL_SCOPE.write().add(obj);
+            }
+            return Ok(obj.clone());
+        }
+
+        let debug = self.config.debug_flags.contains(DebugFlags::LOAD);
+        let load_symbols = self.config.debug_flags.contains(DebugFlags::SYMBOLS);
+
+        if name == "libc.so.6" || name == "libc.so" || name == "/lib/libc.so.1" {
+            let (me, master) = DSO::from_raw(
+                self.me.base,
+                self.me.dyns,
+                self.me.phdrs,
+                self.next_object_id,
+                self.next_tls_module_id,
+                self.tls_size.next_multiple_of(16),
+                self.me.link.take(),
+                self.me.mmap_symbols.take(),
+            );
+
+            if debug {
+                let bounds = me.find_bounds(self.me.phdrs);
+
+                eprintln!(
+                    "[ld.so]: loading object: libc.so.6 (aka. ld.so) at {:#x}:{:#x} (pie: {})",
+                    bounds.0, bounds.1, me.pie,
+                );
+            }
+
+            self.tls_size = master.offset;
+            self.next_tls_module_id += 1;
+            self.next_object_id += 1;
+
+            let obj = Arc::new(me);
+
+            tcb_masters.push(master);
+            objects_data.push(None);
+            new_objects.push(obj.clone());
+
+            if let Some(dependent_scope) = dependent_scope {
+                match scope_kind {
+                    ScopeKind::Local => dependent_scope.add(&obj),
+                    ScopeKind::Global => GLOBAL_SCOPE.write().add(&obj),
+                }
+            } else if let ScopeKind::Global = scope_kind {
+                GLOBAL_SCOPE.write().add(&obj);
+            }
+
+            let mut scope = Scope::local();
+            scope.set_owner(Arc::downgrade(&obj));
+            obj.scope.call_once(|| scope);
+
+            return Ok(obj);
+        }
+
+        let path = self.search_object(name, parent_runpath)?;
+        let file = self.read_file(&path)?;
+        let data = file.data();
+        let (obj, tcb_master, elf) = DSO::new(
+            &path,
+            data,
+            base_addr,
+            dlopened,
+            load_symbols,
+            self.next_object_id,
+            self.next_tls_module_id,
+            // Ensure TLS is aligned to 16 bytes for SSE
+            self.tls_size.next_multiple_of(16),
+        )
+        .map_err(|err| {
+            if debug {
+                eprintln!("[ld.so]: failed to load '{}': {}", name, err)
+>>>>>>> upstream/master
             }
 
             let debug = self.config.debug_flags.contains(DebugFlags::LOAD);
 
+<<<<<<< HEAD
             let path = self.search_object(&name, parent_runpath)?;
             let file = self.read_file(&path)?;
             let data = file.data();
@@ -769,6 +1017,48 @@ impl Linker {
                 &path,
                 data,
                 base_addr,
+=======
+        if debug {
+            eprintln!(
+                "[ld.so]: loading object: {} at {:#x}:{:#x} (pie: {})",
+                name,
+                obj.mmap.as_ref().unwrap().as_ptr() as usize,
+                obj.mmap.as_ref().unwrap().as_ptr() as usize + obj.mmap.as_ref().unwrap().size(),
+                obj.pie,
+            );
+        }
+
+        self.next_object_id += 1;
+
+        if let Some(master) = tcb_master {
+            if !dlopened {
+                self.tls_size = master.offset; // => aligned ph.p_memsz
+            }
+
+            tcb_masters.push(master);
+            self.next_tls_module_id += 1;
+        }
+
+        let runpath = obj.runpath().map(|s| s.to_string());
+
+        let obj = Arc::new(obj);
+        let mut scope = Scope::local();
+
+        if let Some(dependent_scope) = dependent_scope {
+            dependent_scope.add(&obj);
+            if scope_kind == ScopeKind::Global {
+                GLOBAL_SCOPE.write().add(&obj);
+            }
+        } else if let ScopeKind::Global = scope_kind {
+            GLOBAL_SCOPE.write().add(&obj);
+        }
+
+        for dep_name in obj.dependencies() {
+            self.load_objects_recursive(
+                dep_name,
+                runpath.as_deref(),
+                None,
+>>>>>>> upstream/master
                 dlopened,
                 self.next_object_id,
                 self.next_tls_module_id,
@@ -832,6 +1122,7 @@ impl Linker {
             }
         }
 
+<<<<<<< HEAD
         loaded_dso.ok_or(DlError::NotFound)
     }
 
@@ -840,19 +1131,38 @@ impl Linker {
             return Ok(path.clone());
         }
 
+=======
+        objects_data.push(Some(elf));
+        new_objects.push(obj.clone());
+
+        scope.set_owner(Arc::downgrade(&obj));
+        obj.scope.call_once(|| scope);
+
+        Ok(obj)
+    }
+
+    fn search_object<'a>(
+        &self,
+        name: &'a str,
+        parent_runpath: Option<&str>,
+    ) -> Result<Cow<'a, str>> {
+>>>>>>> upstream/master
         let debug = self.config.debug_flags.contains(DebugFlags::SEARCH);
         if debug {
             eprintln!("[ld.so]: looking for '{}'", name);
         }
 
-        let mut full_path = name.to_string();
-        if accessible(&full_path, F_OK).is_ok() {
+        if name.contains('/') && accessible(name, F_OK).is_ok() {
             if debug {
-                eprintln!("[ld.so]: found at '{}'!", full_path);
+                eprintln!("[ld.so]: found at '{}'!", name);
             }
+<<<<<<< HEAD
             self.library_cache
                 .insert(name.to_string(), full_path.clone());
             return Ok(full_path);
+=======
+            return Ok(name.into());
+>>>>>>> upstream/master
         } else {
             let mut search_paths = Vec::new();
             if let Some(runpath) = parent_runpath {
@@ -863,7 +1173,7 @@ impl Linker {
             }
             search_paths.push("/lib");
             for part in search_paths.iter() {
-                full_path = format!("{}/{}", part, name);
+                let full_path = format!("{}/{}", part, name);
                 if debug {
                     eprintln!("[ld.so]: trying path '{}'", full_path);
                 }
@@ -871,9 +1181,13 @@ impl Linker {
                     if debug {
                         eprintln!("[ld.so]: found at '{}'!", full_path);
                     }
+<<<<<<< HEAD
                     self.library_cache
                         .insert(name.to_string(), full_path.clone());
                     return Ok(full_path);
+=======
+                    return Ok(full_path.into());
+>>>>>>> upstream/master
                 }
             }
         }
@@ -896,20 +1210,22 @@ impl Linker {
             DlError::NotFound
         })?;
 
-        let flags = fcntl::O_RDONLY | fcntl::O_CLOEXEC;
-        let file = MmapFile::open(CStr::borrow(&path_c), flags).map_err(|err| {
-            if debug {
-                eprintln!("[ld.so]: failed to open '{}': {}", path, err)
-            }
+        let file = {
+            let flags = fcntl::O_RDONLY | fcntl::O_CLOEXEC;
+            MmapFile::open(CStr::borrow(&path_c), flags).map_err(|err| {
+                if debug {
+                    eprintln!("[ld.so]: failed to open '{}': {}", path, err)
+                }
 
-            DlError::NotFound
-        })?;
+                DlError::NotFound
+            })?
+        };
 
         Ok(file)
     }
 
     fn run_init(&self, obj: &DSO) {
-        use crate::platform::{self, types::*};
+        use crate::platform::{self, types::c_char};
 
         if let Some((symbol, SymbolBinding::Global)) = obj.get_sym("__relibc_init_environ") {
             unsafe {
@@ -923,14 +1239,40 @@ impl Linker {
         obj.run_init();
     }
 
+    fn promote_bind_now(&self, root: &Arc<DSO>) -> Result<()> {
+        let global_scope = GLOBAL_SCOPE.read();
+
+        let promote_one = |dep: &Arc<DSO>| -> Result<()> {
+            dep.lazy_relocate(&global_scope, Resolve::Now)
+                .map_err(|_| DlError::Malformed)
+        };
+
+        match root.scope() {
+            Scope::Global { objs } => {
+                for weak in objs {
+                    if let Some(dep) = weak.upgrade() {
+                        promote_one(&dep)?;
+                    }
+                }
+            }
+            Scope::Local { objs, .. } => {
+                for dep in objs {
+                    promote_one(dep)?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     fn scope_debug(&self) {
         if self.config.debug_flags.contains(DebugFlags::SCOPES) {
-            println!("[ld.so]: =========== SCOPES ==========");
+            eprintln!("[ld.so]: =========== SCOPES ==========");
             GLOBAL_SCOPE.read().debug();
             for obj in self.objects.values() {
                 obj.scope().debug();
             }
-            println!("[ld.so]: ==============================");
+            eprintln!("[ld.so]: ==============================");
         }
     }
 }
@@ -947,7 +1289,7 @@ impl Linker {
 #[cfg(target_pointer_width = "64")]
 extern "C" fn __plt_resolve_inner(obj: *const DSO, relocation_index: c_uint) -> *mut c_void {
     let obj = unsafe { &*obj };
-    let obj_base = obj.mmap.as_ptr() as usize;
+    let obj_base = obj.base as usize;
     let jmprel = obj.dynamic.jmprel;
 
     let rela = unsafe { &*(jmprel as *const Rela).add(relocation_index as usize) };
@@ -977,8 +1319,8 @@ extern "C" fn __plt_resolve_inner(obj: *const DSO, relocation_index: c_uint) -> 
     } else {
         rela.r_offset(NativeEndian) as *mut u64
     };
-
-    trace!("@plt: {} -> *mut {:p}", name, ptr);
+    #[cfg(feature = "trace_tls")]
+    log::trace!("@plt: {} -> *mut {:p}", name, ptr);
 
     unsafe { *ptr = resolved as u64 }
     resolved

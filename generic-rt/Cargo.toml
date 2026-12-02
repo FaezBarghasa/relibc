@@ -3,7 +3,12 @@ name = "generic-rt"
 version = "0.1.0"
 edition = "2021"
 
+<<<<<<< HEAD
 [dependencies]
 
 [features]
 expect-tls-free = []
+=======
+[lints]
+workspace = true
+>>>>>>> upstream/master

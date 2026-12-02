@@ -1,37 +1,27 @@
-//! netdb implementation for Redox, following http://pubs.opengroup.org/onlinepubs/7908799/xns/netdb.h.html
+//! `netdb.h` implementation.
+//!
+//! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/netdb.h.html>.
 
 mod dns;
 
-use core::{
-    cell::Cell,
-    fmt::Write,
-    mem,
-    net::Ipv4Addr,
-    ptr, slice,
-    str::{self, FromStr},
-};
+use core::{cell::Cell, fmt::Write, mem, net::Ipv4Addr, ptr, str};
 
-use alloc::{borrow::ToOwned, boxed::Box, str::SplitWhitespace, string::ToString, vec::Vec};
+use alloc::{boxed::Box, string::ToString};
 
 use crate::{
-    c_str::{CStr, CString},
-    error::ResultExt,
+    c_str::{CStr, OwnedThinCStr},
+    error::Errno,
     header::{
-        arpa_inet::inet_aton,
-        errno::*,
-        fcntl::O_RDONLY,
-        netinet_in::{htons, in_addr, ntohl, sockaddr_in, sockaddr_in6},
-        stdlib::atoi,
-        strings::strcasecmp,
-        sys_socket::{constants::AF_INET, sa_family_t, sockaddr, socklen_t},
-        unistd::SEEK_SET,
+        bits_arpainet::htons,
+        bits_safamily_t::sa_family_t,
+        errno::{ENOENT, ETIMEDOUT},
+        netinet_in::{in_addr, sockaddr_in},
+        sys_socket::{
+            constants::{AF_INET, AF_INET6, AF_UNSPEC},
+            sockaddr, socklen_t,
+        },
     },
-    platform::{
-        self, Pal, Sys,
-        rlb::{Line, RawLineBuffer},
-        types::*,
-    },
-    raw_cell::RawCell,
+    platform::types::{c_char, c_int, c_void, uint32_t},
 };
 
 #[cfg(target_os = "linux")]
@@ -45,9 +35,19 @@ pub mod sys;
 pub use self::host::*;
 pub mod host;
 
+pub use self::net::*;
+pub mod net;
+
 pub use self::lookup::*;
 pub mod lookup;
 
+pub use self::proto::*;
+pub mod proto;
+
+pub use self::serv::*;
+pub mod serv;
+
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/netdb.h.html>.
 #[repr(C)]
 pub struct hostent {
     h_name: *mut c_char,
@@ -57,14 +57,17 @@ pub struct hostent {
     h_addr_list: *mut *mut c_char,
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/netdb.h.html>.
 #[repr(C)]
+#[derive(Default)]
 pub struct netent {
     n_name: *mut c_char,         /* official name of net */
     n_aliases: *mut *mut c_char, /* alias list */
     n_addrtype: c_int,           /* net address type */
-    n_net: c_ulong,              /* network # */
+    n_net: uint32_t,             /* network # */
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/netdb.h.html>.
 #[repr(C)]
 pub struct protoent {
     p_name: *mut c_char,         /* official protocol name */
@@ -72,6 +75,7 @@ pub struct protoent {
     p_proto: c_int,              /* protocol # */
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/netdb.h.html>.
 #[repr(C)]
 pub struct servent {
     s_name: *mut c_char,         /* official service name */
@@ -80,9 +84,12 @@ pub struct servent {
     s_proto: *mut c_char,        /* protocol to use */
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/netdb.h.html>.
 #[repr(C)]
 #[derive(Debug)]
 pub struct addrinfo {
+    // NOTE: the soundness assumptions we make here is the fields here can only be accessed by safe
+    // code through conversion to/from the wrapped type
     ai_flags: c_int,           /* AI_PASSIVE, AI_CANONNAME, AI_NUMERICHOST */
     ai_family: c_int,          /* PF_xxx */
     ai_socktype: c_int,        /* SOCK_xxx */
@@ -92,110 +99,184 @@ pub struct addrinfo {
     ai_addr: *mut sockaddr,    /* binary address */
     ai_next: *mut addrinfo,    /* next structure in linked list */
 }
+struct WrappedAddrInfo {
+    flags: c_int,
+    family: c_int,
+    socktype: c_int,
+    protocol: c_int,
+    sockaddr: Box<[u8]>,
+    canonname: Option<OwnedThinCStr>,
+}
+impl addrinfo {
+    fn from_wrapped(wrapped: WrappedAddrInfo) -> Self {
+        Self {
+            ai_flags: wrapped.flags,
+            ai_family: wrapped.family,
+            ai_socktype: wrapped.socktype,
+            ai_protocol: wrapped.protocol,
+            ai_addrlen: wrapped.sockaddr.len().try_into().unwrap(),
+            ai_canonname: wrapped
+                .canonname
+                .map_or_else(core::ptr::null_mut, OwnedThinCStr::into_ptr),
+            ai_addr: Box::into_raw(wrapped.sockaddr).as_mut_ptr().cast(),
+            ai_next: core::ptr::null_mut(),
+        }
+    }
+    fn into_wrapped(self) -> (WrappedAddrInfo, Option<Box<Self>>) {
+        let next = if self.ai_next.is_null() {
+            None
+        } else {
+            Some(unsafe { Box::from_raw(self.ai_next) })
+        };
+        let wrapped = WrappedAddrInfo {
+            flags: self.ai_flags,
+            family: self.ai_family,
+            socktype: self.ai_socktype,
+            protocol: self.ai_protocol,
+            sockaddr: unsafe {
+                Box::from_raw(core::ptr::slice_from_raw_parts_mut(
+                    self.ai_addr.cast::<u8>(),
+                    self.ai_addrlen.try_into().unwrap(),
+                ))
+            },
+            canonname: unsafe { OwnedThinCStr::from_nullable_ptr(self.ai_canonname.cast()) },
+        };
+        (wrapped, next)
+    }
+}
 
+/// Socket address is inteded for `bind()`.
 pub const AI_PASSIVE: c_int = 0x0001;
+/// Request for cannonical name.
 pub const AI_CANONNAME: c_int = 0x0002;
+/// Return numeric host address as name.
 pub const AI_NUMERICHOST: c_int = 0x0004;
+/// If no IPv6 addresses are found, query for IPv4 addresses and return them to
+/// the caller as IPv4-mapped IPv6 addresses.
 pub const AI_V4MAPPED: c_int = 0x0008;
+/// Query for both IPv4 and IPv6 addresses.
 pub const AI_ALL: c_int = 0x0010;
+/// Query for IPv4 addresses only when an IPv4 address is configured; query for
+/// IPv6 addresses only when an IPv6 address is configured.
 pub const AI_ADDRCONFIG: c_int = 0x0020;
+/// Inhibit service name resolution.
 pub const AI_NUMERICSERV: c_int = 0x0400;
 
+#[repr(i32)]
+enum AddrInfoErr {
+    EAI_BADFLAGS = -1,
+    EAI_NONAME = -2,
+    EAI_AGAIN = -3,
+    EAI_FAIL = -4,
+    EAI_NODATA = -5,
+    EAI_FAMILY = -6,
+    EAI_SOCKTYPE = -7,
+    EAI_SERVICE = -8,
+    EAI_ADDRFAMILY = -9,
+    EAI_MEMORY = -10,
+    EAI_SYSTEM = -11,
+    EAI_OVERFLOW = -12,
+}
+impl From<Errno> for AddrInfoErr {
+    fn from(value: Errno) -> Self {
+        value.sync();
+        Self::EAI_SYSTEM
+    }
+}
+
+/// The flags had an invalid value.
 pub const EAI_BADFLAGS: c_int = -1;
+/// The name does not resolve for the supplied parameters.
+/// `NI_NAMEREQD` is set and the host's name cannot be located, or both
+/// `nodename` and `servname` were null.
 pub const EAI_NONAME: c_int = -2;
+/// The name could not be resolved at this time. Future attempts may succeed.
 pub const EAI_AGAIN: c_int = -3;
+/// A non-recoverable error occurred.
 pub const EAI_FAIL: c_int = -4;
+// TODO should be guarded by _GNU_SOURCE
+/// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/getaddrinfo.3.html>.
+/// The specified network host exists but does not have any network addresses
+/// defined.
 pub const EAI_NODATA: c_int = -5;
+/// The address family was not recognized or the address length was invalid for
+/// the specified family.
 pub const EAI_FAMILY: c_int = -6;
+/// The intended socket type was not recognized.
 pub const EAI_SOCKTYPE: c_int = -7;
+/// The service passed was not recognized for the specified socket type.
 pub const EAI_SERVICE: c_int = -8;
+// TODO should be guarded by _GNU_SOURCE
+/// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/getaddrinfo.3.html>.
+/// The specified network host does not have any network adresses in the
+/// requested address family.
 pub const EAI_ADDRFAMILY: c_int = -9;
+/// There was a memory allocation failure.
 pub const EAI_MEMORY: c_int = -10;
+/// A system error occurred. The error code can be found in errno.
 pub const EAI_SYSTEM: c_int = -11;
+/// An argument buffer overflowed.
 pub const EAI_OVERFLOW: c_int = -12;
 
+// TODO should be guarded by _GNU_SOURCE
+/// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/getnameinfo.3.html>.
 pub const NI_MAXHOST: c_int = 1025;
+// TODO should be guarded by _GNU_SOURCE
+/// Non-POSIX, see <https://www.man7.org/linux/man-pages/man3/getnameinfo.3.html>.
 pub const NI_MAXSERV: c_int = 32;
 
+/// The numeric form of the node's address is returned instead of its name.
 pub const NI_NUMERICHOST: c_int = 0x0001;
+/// The numeric form of the service address is returned instead of its name.
 pub const NI_NUMERICSERV: c_int = 0x0002;
+/// Only the nodename portion of the FQDN is returned for local hosts.
 pub const NI_NOFQDN: c_int = 0x0004;
+/// Return an error if the node's name cannot be located in the database.
 pub const NI_NAMEREQD: c_int = 0x0008;
+/// Indicates that the service is a datagram service (`SOCK_DGRAM`).
 pub const NI_DGRAM: c_int = 0x0010;
-
-static mut NETDB: c_int = 0;
-pub static mut NET_ENTRY: netent = netent {
-    n_name: ptr::null_mut(),
-    n_aliases: ptr::null_mut(),
-    n_addrtype: 0,
-    n_net: 0,
-};
-pub static NET_NAME: RawCell<Option<Vec<u8>>> = RawCell::new(None);
-pub static NET_ALIASES: RawCell<Option<Vec<Vec<u8>>>> = RawCell::new(None);
-pub static mut NET_ADDR: Option<u32> = None;
-static mut N_POS: usize = 0;
-static mut NET_STAYOPEN: c_int = 0;
 
 #[thread_local]
 pub static H_ERRNO: Cell<c_int> = Cell::new(0);
 const H_UNSET: c_int = 0;
+/// Removed in POSIX issue 7.
 pub const HOST_NOT_FOUND: c_int = 1;
+/// Removed in POSIX issue 7.
 pub const NO_DATA: c_int = 2;
+/// Removed in POSIX issue 7.
 pub const NO_RECOVERY: c_int = 3;
+/// Removed in POSIX issue 7.
 pub const TRY_AGAIN: c_int = 4;
 
 // Expected length of addresses
 const SOCKLEN_AF_INET4: socklen_t = 4;
 const SOCKLEN_AF_INET6: socklen_t = 16;
 
-static mut PROTODB: c_int = 0;
-static mut PROTO_ENTRY: protoent = protoent {
-    p_name: ptr::null_mut(),
-    p_aliases: ptr::null_mut(),
-    p_proto: 0 as c_int,
-};
-static PROTO_NAME: RawCell<Option<Vec<u8>>> = RawCell::new(None);
-static PROTO_ALIASES: RawCell<Option<Vec<Vec<u8>>>> = RawCell::new(None);
-static mut PROTO_NUM: Option<c_int> = None;
-static mut P_POS: usize = 0;
-static mut PROTO_STAYOPEN: c_int = 0;
-
-static mut SERVDB: c_int = 0;
-static mut SERV_ENTRY: servent = servent {
-    s_name: ptr::null_mut(),
-    s_aliases: ptr::null_mut(),
-    s_port: 0 as c_int,
-    s_proto: ptr::null_mut(),
-};
-static SERV_NAME: RawCell<Option<Vec<u8>>> = RawCell::new(None);
-static SERV_ALIASES: RawCell<Option<Vec<Vec<u8>>>> = RawCell::new(None);
-static mut SERV_PORT: Option<c_int> = None;
-static SERV_PROTO: RawCell<Option<Vec<u8>>> = RawCell::new(None);
-static mut S_POS: usize = 0;
-static mut SERV_STAYOPEN: c_int = 0;
-
-fn bytes_to_box_str(bytes: &[u8]) -> Box<str> {
-    Box::from(core::str::from_utf8(bytes).unwrap_or(""))
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endhostent.html>.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn endhostent() {
+    HOST_STATE.lock().endhostent();
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endnetent.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn endnetent() {
-    Sys::close(NETDB);
-    NETDB = 0;
+    NET_STATE.lock().endnetent();
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endprotoent.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn endprotoent() {
-    Sys::close(PROTODB);
-    PROTODB = 0;
+    PROTO_STATE.lock().endprotoent();
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endservent.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn endservent() {
-    Sys::close(SERVDB);
-    SERVDB = 0;
+    SERV_STATE.lock().endservent();
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/009696799/functions/gethostbyaddr.html>.
 /// Resolve a host name from a given network address.
 ///
 /// # Arguments
@@ -230,73 +311,28 @@ pub unsafe extern "C" fn gethostbyaddr(
     //     H_ERRNO.set(NO_RECOVERY);
     //     return ptr::null_mut();
     // }
-    if length != SOCKLEN_AF_INET4 {
+    if length != SOCKLEN_AF_INET4 || format != AF_INET {
         H_ERRNO.set(NO_RECOVERY);
         return ptr::null_mut();
     }
-    let addr: in_addr = *(v as *mut in_addr);
+    let addr: in_addr = unsafe { (*(v as *mut in_addr)).clone() };
 
     // check the hosts file first
-    let mut p: *mut hostent;
-    sethostent(HOST_STAYOPEN);
-    while {
-        p = gethostent();
-        !p.is_null()
-    } {
-        let mut cp = (*p).h_addr_list;
-        loop {
-            if cp.is_null() {
-                break;
-            }
-            if (*cp).is_null() {
-                break;
-            }
-            let mut cp_slice: [c_char; 4] = [0; 4];
-            (*cp).copy_to(cp_slice.as_mut_ptr(), 4);
-            let cp_s_addr = mem::transmute::<[c_char; 4], u32>(cp_slice);
-            if cp_s_addr == addr.s_addr {
-                sethostent(HOST_STAYOPEN);
-                return p;
-            }
-            cp = cp.offset(1);
-        }
+    if let Some(h) = HOST_STATE.lock().gethostbyaddr_local(addr.s_addr) {
+        return h;
     }
 
-    //TODO actually get aliases
-    let mut _host_aliases: Vec<Vec<u8>> = Vec::new();
-    _host_aliases.push(vec![b'\0']);
-    let mut host_aliases: Vec<*mut c_char> = Vec::new();
-    host_aliases.push(ptr::null_mut());
-    HOST_ALIASES.unsafe_set(Some(_host_aliases));
-
-    match lookup_addr(addr).map(|host_names| host_names.into_iter().next()) {
-        Ok(Some(host_name)) => {
-            _HOST_ADDR_LIST = addr.s_addr.to_ne_bytes();
-            HOST_ADDR_LIST = [&raw mut _HOST_ADDR_LIST as *mut c_char, ptr::null_mut()];
-            HOST_NAME.unsafe_set(Some(host_name));
-            HOST_ENTRY = hostent {
-                h_name: HOST_NAME.unsafe_mut().as_mut().unwrap().as_mut_ptr() as *mut c_char,
-                h_aliases: host_aliases.as_mut_slice().as_mut_ptr(),
-                h_addrtype: format,
-                h_length: length as i32,
-                h_addr_list: &raw mut HOST_ADDR_LIST as *mut _,
-            };
-            &raw mut HOST_ENTRY
-        }
-        // `glibc` sets errno if an address doesn't have a host name
-        // `musl` uses the address as the host name in said case
-        Ok(None) => {
-            H_ERRNO.set(HOST_NOT_FOUND);
-            ptr::null_mut()
-        }
+    let r = lookup_addr(&addr);
+    match HOST_STATE.lock().gethostbyaddr_external(r, addr) {
+        Ok(h) => h,
         Err(e) => {
-            // TODO: Better error separation in lookup_addr
-            H_ERRNO.set(NO_RECOVERY);
-            ptr::null_mut()
+            H_ERRNO.set(e);
+            core::ptr::null_mut()
         }
     }
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/009696799/functions/gethostbyaddr.html>.
 /// Resolve host information by name or IP address.
 ///
 /// # Arguments
@@ -315,8 +351,29 @@ pub unsafe extern "C" fn gethostbyaddr(
 #[unsafe(no_mangle)]
 #[deprecated]
 pub unsafe extern "C" fn gethostbyname(name: *const c_char) -> *mut hostent {
-    let name_cstr =
-        CStr::from_nullable_ptr(name).expect("gethostbyname() called with a NULL pointer");
+    #[expect(deprecated)]
+    unsafe {
+        gethostbyname2(name, AF_INET)
+    }
+}
+
+/// Non-POSIX, see <https://man7.org/linux/man-pages/man3/gethostbyname.3.html>.
+/// Resolve host information by name or IP address using AF_INET or AF_INET6.
+///
+/// # Deprecation
+/// New code should use [`getaddrinfo`] instead.
+#[unsafe(no_mangle)]
+#[deprecated]
+pub unsafe extern "C" fn gethostbyname2(name: *const c_char, af: c_int) -> *mut hostent {
+    if af != AF_INET {
+        // TODO: AF_INET6 support
+        H_ERRNO.set(NO_RECOVERY);
+        return ptr::null_mut();
+    };
+    let Some(name_cstr) = (unsafe { CStr::from_nullable_ptr(name) }) else {
+        H_ERRNO.set(NO_RECOVERY);
+        return ptr::null_mut();
+    };
     let Ok(name_str) = str::from_utf8(name_cstr.to_bytes()) else {
         H_ERRNO.set(NO_RECOVERY);
         return ptr::null_mut();
@@ -327,495 +384,201 @@ pub unsafe extern "C" fn gethostbyname(name: *const c_char) -> *mut hostent {
     // Some implementations just skip resolution and copy the address to h_name
     if let Some(s_addr) = parse_ipv4_string(name_str) {
         let addr = in_addr { s_addr };
-        return gethostbyaddr(&addr as *const _ as *const c_void, 4, AF_INET);
+        return unsafe {
+            #[expect(deprecated)]
+            gethostbyaddr(ptr::from_ref(&addr).cast::<c_void>(), 4, AF_INET)
+        };
     }
 
     // check the hosts file first
-    let mut p: *mut hostent;
-    sethostent(HOST_STAYOPEN);
-    while {
-        p = gethostent();
-        !p.is_null()
-    } {
-        if strcasecmp((*p).h_name, name) == 0 {
-            sethostent(HOST_STAYOPEN);
-            return p;
-        }
-        let mut cp = (*p).h_aliases;
-        loop {
-            if cp.is_null() {
-                break;
-            }
-            if (*cp).is_null() {
-                break;
-            }
-            if strcasecmp(*cp, name) == 0 {
-                sethostent(HOST_STAYOPEN);
-                return p;
-            }
-            cp = cp.offset(1);
-        }
+    if let Some(h) = HOST_STATE
+        .lock()
+        .gethostbyname_local(name_cstr.to_bytes_with_nul())
+    {
+        return h;
     }
 
-    let mut host = match lookup_host(name_str) {
-        Ok(lookuphost) => lookuphost,
+    let r = lookup_host(name_str);
+    match HOST_STATE
+        .lock()
+        .gethostbyname_external(r, name_cstr.to_bytes_with_nul())
+    {
+        Ok(h) => h,
         Err(e) => {
-            H_ERRNO.set(NO_RECOVERY);
-            return ptr::null_mut();
+            H_ERRNO.set(e);
+            core::ptr::null_mut()
         }
-    };
-    let host_addr = match host.next() {
-        Some(result) => result,
-        None => {
-            H_ERRNO.set(HOST_NOT_FOUND);
-            return ptr::null_mut();
-        }
-    };
-
-    let host_name: Vec<u8> = name_cstr.to_bytes().to_vec();
-    HOST_NAME.unsafe_set(Some(host_name));
-    _HOST_ADDR_LIST = host_addr.s_addr.to_ne_bytes();
-    HOST_ADDR_LIST = [&raw mut _HOST_ADDR_LIST as *mut c_char, ptr::null_mut()];
-    HOST_ADDR = Some(host_addr);
-
-    //TODO actually get aliases
-    let mut _host_aliases: Vec<Vec<u8>> = Vec::new();
-    _host_aliases.push(vec![b'\0']);
-    let mut host_aliases: Vec<*mut c_char> = Vec::new();
-    host_aliases.push(ptr::null_mut());
-    host_aliases.push(ptr::null_mut());
-    HOST_ALIASES.unsafe_set(Some(_host_aliases));
-
-    HOST_ENTRY = hostent {
-        h_name: HOST_NAME.unsafe_mut().as_mut().unwrap().as_mut_ptr() as *mut c_char,
-        h_aliases: host_aliases.as_mut_slice().as_mut_ptr(),
-        h_addrtype: AF_INET,
-        h_length: 4,
-        h_addr_list: &raw mut HOST_ADDR_LIST as *mut _,
-    };
-    sethostent(HOST_STAYOPEN);
-    &raw mut HOST_ENTRY as *mut hostent
+    }
 }
 
+<<<<<<< HEAD
 pub unsafe extern "C" fn getnetbyaddr(_net: u32, _net_type: c_int) -> *mut netent {
     platform::ERRNO.set(ENOSYS);
     core::ptr::null_mut()
+=======
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endhostent.html>.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gethostent() -> *mut hostent {
+    HOST_STATE
+        .lock()
+        .gethostent()
+        .unwrap_or(core::ptr::null_mut())
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endnetent.html>.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn getnetbyaddr(net: u32, net_type: c_int) -> *mut netent {
+    match NET_STATE.lock().getnetbyaddr(net, net_type) {
+        Some(n) => n,
+        None => {
+            crate::platform::ERRNO.set(ENOENT);
+            core::ptr::null_mut()
+        }
+    }
+>>>>>>> upstream/master
+}
+
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endnetent.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getnetbyname(name: *const c_char) -> *mut netent {
-    let mut n: *mut netent;
-    setnetent(NET_STAYOPEN);
-    while {
-        n = getnetent();
-        !n.is_null()
-    } {
-        if strcasecmp((*n).n_name, name) == 0 {
-            setnetent(NET_STAYOPEN);
-            return n;
+    let name_bytes = unsafe { CStr::from_ptr(name) }.to_bytes_with_nul();
+    match NET_STATE.lock().getnetbyname(name_bytes) {
+        Some(n) => n,
+        None => {
+            crate::platform::ERRNO.set(ENOENT);
+            core::ptr::null_mut()
         }
     }
-    setnetent(NET_STAYOPEN);
-
-    platform::ERRNO.set(ENOENT);
-    ptr::null_mut() as *mut netent
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endnetent.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getnetent() -> *mut netent {
-    // TODO: Rustify implementation
-
-    if NETDB == 0 {
-        NETDB = Sys::open(c"/etc/networks".into(), O_RDONLY, 0).or_minus_one_errno();
-    }
-
-    let mut rlb = RawLineBuffer::new(NETDB);
-    rlb.seek(N_POS);
-
-    let mut r: Box<str> = Box::default();
-    while r.is_empty() || r.split_whitespace().next() == None || r.starts_with('#') {
-        r = match rlb.next() {
-            Line::Some(s) => bytes_to_box_str(s),
-            _ => {
-                if NET_STAYOPEN == 0 {
-                    endnetent();
-                }
-                return ptr::null_mut();
-            }
-        };
-    }
-    rlb.next();
-    N_POS = rlb.line_pos();
-
-    let mut iter: SplitWhitespace = r.split_whitespace();
-
-    let net_name = iter.next().unwrap().bytes().chain(Some(b'\0')).collect();
-    NET_NAME.unsafe_set(Some(net_name));
-
-    let addr_vec: Vec<u8> = iter.next().unwrap().bytes().chain(Some(b'\0')).collect();
-    let addr_cstr = addr_vec.as_slice().as_ptr() as *const c_char;
-    let mut addr = mem::MaybeUninit::uninit();
-    inet_aton(addr_cstr, addr.as_mut_ptr());
-    let addr = addr.assume_init();
-    NET_ADDR = Some(ntohl(addr.s_addr));
-
-    let mut _net_aliases: Vec<Vec<u8>> = iter
-        .map(|alias| alias.bytes().chain(Some(b'\0')).collect())
-        .collect();
-    let mut net_aliases: Vec<*mut c_char> = _net_aliases
-        .iter_mut()
-        .map(|x| x.as_mut_ptr() as *mut c_char)
-        .chain(Some(ptr::null_mut()))
-        .collect();
-    NET_ALIASES.unsafe_set(Some(_net_aliases));
-
-    NET_ENTRY = netent {
-        n_name: NET_NAME.unsafe_mut().as_mut().unwrap().as_mut_ptr() as *mut c_char,
-        n_aliases: net_aliases.as_mut_slice().as_mut_ptr(),
-        n_addrtype: AF_INET,
-        n_net: NET_ADDR.unwrap() as c_ulong,
-    };
-    &raw mut NET_ENTRY as *mut netent
+    NET_STATE.lock().getnetent().unwrap_or(ptr::null_mut())
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endprotoent.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getprotobyname(name: *const c_char) -> *mut protoent {
-    let mut p: *mut protoent;
-    setprotoent(PROTO_STAYOPEN);
-    while {
-        p = getprotoent();
-        !p.is_null()
-    } {
-        if strcasecmp((*p).p_name, name) == 0 {
-            setprotoent(PROTO_STAYOPEN);
-            return p;
-        }
-
-        let mut cp = (*p).p_aliases;
-        loop {
-            if cp.is_null() {
-                setprotoent(PROTO_STAYOPEN);
-                break;
-            }
-            if (*cp).is_null() {
-                setprotoent(PROTO_STAYOPEN);
-                break;
-            }
-            if strcasecmp(*cp, name) == 0 {
-                setprotoent(PROTO_STAYOPEN);
-                return p;
-            }
-            cp = cp.offset(1);
+    let name_bytes = unsafe { CStr::from_ptr(name) }.to_bytes_with_nul();
+    match PROTO_STATE.lock().getprotobyname(name_bytes) {
+        Some(p) => p,
+        None => {
+            crate::platform::ERRNO.set(ENOENT);
+            core::ptr::null_mut()
         }
     }
-    setprotoent(PROTO_STAYOPEN);
-
-    platform::ERRNO.set(ENOENT);
-    ptr::null_mut() as *mut protoent
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endprotoent.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getprotobynumber(number: c_int) -> *mut protoent {
-    setprotoent(PROTO_STAYOPEN);
-    let mut p: *mut protoent;
-    while {
-        p = getprotoent();
-        !p.is_null()
-    } {
-        if (*p).p_proto == number {
-            setprotoent(PROTO_STAYOPEN);
-            return p;
+    match PROTO_STATE.lock().getprotobynumber(number) {
+        Some(p) => p,
+        None => {
+            crate::platform::ERRNO.set(ENOENT);
+            core::ptr::null_mut()
         }
     }
-    setprotoent(PROTO_STAYOPEN);
-    platform::ERRNO.set(ENOENT);
-    ptr::null_mut() as *mut protoent
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endprotoent.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getprotoent() -> *mut protoent {
-    if PROTODB == 0 {
-        PROTODB = Sys::open(c"/etc/protocols".into(), O_RDONLY, 0).or_minus_one_errno();
-    }
-
-    let mut rlb = RawLineBuffer::new(PROTODB);
-    rlb.seek(P_POS);
-
-    let mut r: Box<str> = Box::default();
-    while r.is_empty() || r.split_whitespace().next() == None || r.starts_with('#') {
-        r = match rlb.next() {
-            Line::Some(s) => bytes_to_box_str(s),
-            _ => {
-                if PROTO_STAYOPEN == 0 {
-                    endprotoent();
-                }
-                return ptr::null_mut();
-            }
-        };
-    }
-    rlb.next();
-    P_POS = rlb.line_pos();
-
-    let mut iter: SplitWhitespace = r.split_whitespace();
-
-    let mut proto_name: Vec<u8> = iter.next().unwrap().as_bytes().to_vec();
-    proto_name.push(b'\0');
-
-    let mut num = iter.next().unwrap().as_bytes().to_vec();
-    num.push(b'\0');
-    PROTO_NUM = Some(atoi(num.as_mut_slice().as_mut_ptr() as *mut c_char));
-
-    let mut _proto_aliases: Vec<Vec<u8>> = iter
-        .map(|alias| alias.bytes().chain(Some(b'\0')).collect())
-        .collect();
-    let mut proto_aliases: Vec<*mut i8> = _proto_aliases
-        .iter_mut()
-        .map(|x| x.as_mut_ptr() as *mut i8)
-        .chain(Some(ptr::null_mut()))
-        .collect();
-
-    PROTO_ALIASES.unsafe_set(Some(_proto_aliases));
-    PROTO_NAME.unsafe_set(Some(proto_name));
-
-    PROTO_ENTRY = protoent {
-        p_name: PROTO_NAME
-            .unsafe_mut()
-            .as_mut()
-            .unwrap()
-            .as_mut_slice()
-            .as_mut_ptr() as *mut c_char,
-        p_aliases: proto_aliases.as_mut_slice().as_mut_ptr() as *mut *mut c_char,
-        p_proto: PROTO_NUM.unwrap(),
-    };
-    if PROTO_STAYOPEN == 0 {
-        endprotoent();
-    }
-    &raw mut PROTO_ENTRY as *mut protoent
+    PROTO_STATE
+        .lock()
+        .getprotoent()
+        .unwrap_or(core::ptr::null_mut())
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endservent.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getservbyname(name: *const c_char, proto: *const c_char) -> *mut servent {
-    setservent(SERV_STAYOPEN);
-    let mut p: *mut servent;
-    if proto.is_null() {
-        while {
-            p = getservent();
-            !p.is_null()
-        } {
-            if strcasecmp((*p).s_name, name) == 0 {
-                setservent(SERV_STAYOPEN);
-                return p;
-            }
-        }
-    } else {
-        while {
-            p = getservent();
-            !p.is_null()
-        } {
-            if strcasecmp((*p).s_name, name) == 0 && strcasecmp((*p).s_proto, proto) == 0 {
-                setservent(SERV_STAYOPEN);
-                return p;
-            }
+    let name_bytes = unsafe { CStr::from_ptr(name) }.to_bytes_with_nul();
+    let proto_bytes =
+        (!proto.is_null()).then(|| unsafe { CStr::from_ptr(proto) }.to_bytes_with_nul());
+    match SERV_STATE.lock().getservbyname(name_bytes, proto_bytes) {
+        Some(s) => s,
+        None => {
+            crate::platform::ERRNO.set(ENOENT);
+            core::ptr::null_mut()
         }
     }
-    setservent(SERV_STAYOPEN);
-    platform::ERRNO.set(ENOENT);
-    ptr::null_mut() as *mut servent
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endservent.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getservbyport(port: c_int, proto: *const c_char) -> *mut servent {
-    setservent(SERV_STAYOPEN);
-    let mut p: *mut servent;
-    if proto.is_null() {
-        while {
-            p = getservent();
-            !p.is_null()
-        } {
-            if (*p).s_port == port {
-                setservent(SERV_STAYOPEN);
-                return p;
-            }
-        }
-    } else {
-        while {
-            p = getservent();
-            !p.is_null()
-        } {
-            if (*p).s_port == port && strcasecmp((*p).s_proto, proto) == 0 {
-                setservent(SERV_STAYOPEN);
-                return p;
-            }
+    let proto_bytes =
+        (!proto.is_null()).then(|| unsafe { CStr::from_ptr(proto) }.to_bytes_with_nul());
+    match SERV_STATE.lock().getservbyport(port, proto_bytes) {
+        Some(s) => s,
+        None => {
+            crate::platform::ERRNO.set(ENOENT);
+            core::ptr::null_mut()
         }
     }
-    setservent(SERV_STAYOPEN);
-    platform::ERRNO.set(ENOENT);
-    ptr::null_mut()
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endservent.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getservent() -> *mut servent {
-    if SERVDB == 0 {
-        // TODO: Rustify
-        SERVDB = Sys::open(c"/etc/services".into(), O_RDONLY, 0).or_minus_one_errno();
-    }
-    let mut rlb = RawLineBuffer::new(SERVDB);
-    rlb.seek(S_POS);
-
-    let r: Box<str> = Box::default();
-
-    loop {
-        let r = match rlb.next() {
-            Line::Some(s) => bytes_to_box_str(s),
-            _ => {
-                if SERV_STAYOPEN == 0 {
-                    endservent();
-                }
-                return ptr::null_mut();
-            }
-        };
-
-        let mut iter = r.split_whitespace();
-        let serv_name = match iter.next() {
-            Some(serv_name) => serv_name.bytes().chain(Some(b'\0')).collect(),
-            None => continue,
-        };
-        let port_proto = match iter.next() {
-            Some(port_proto) => port_proto,
-            None => continue,
-        };
-        let mut split = port_proto.split('/');
-        let mut port: Vec<u8> = match split.next() {
-            Some(port) => port.bytes().chain(Some(b'\0')).collect(),
-            None => continue,
-        };
-        SERV_PORT =
-            Some(htons(atoi(port.as_mut_slice().as_mut_ptr() as *mut c_char) as u16) as u32 as i32);
-        let proto = match split.next() {
-            Some(proto) => proto.bytes().chain(Some(b'\0')).collect(),
-            None => continue,
-        };
-
-        rlb.next();
-        S_POS = rlb.line_pos();
-
-        /*
-         *let mut _serv_aliases: Vec<Vec<u8>> = Vec::new();
-         *loop {
-         *    let mut alias = match iter.next() {
-         *        Some(s) => s.as_bytes().to_vec(),
-         *        _ => break
-         *    };
-         *    alias.push(b'\0');
-         *    _serv_aliases.push(alias);
-         *}
-         *let mut serv_aliases: Vec<*mut i8> = _serv_aliases.iter_mut().map(|x| x.as_mut_ptr() as *mut i8).collect();
-         *serv_aliases.push(ptr::null_mut());
-         *
-         */
-        let mut _serv_aliases: Vec<Vec<u8>> = Vec::new();
-        _serv_aliases.push(vec![b'\0']);
-        let mut serv_aliases: Vec<*mut i8> = Vec::new();
-        serv_aliases.push(ptr::null_mut());
-        serv_aliases.push(ptr::null_mut());
-
-        SERV_ALIASES.unsafe_set(Some(_serv_aliases));
-        SERV_NAME.unsafe_set(Some(serv_name));
-        SERV_PROTO.unsafe_set(Some(proto));
-
-        SERV_ENTRY = servent {
-            s_name: SERV_NAME
-                .unsafe_mut()
-                .as_mut()
-                .unwrap()
-                .as_mut_slice()
-                .as_mut_ptr() as *mut c_char,
-            s_aliases: serv_aliases.as_mut_slice().as_mut_ptr() as *mut *mut c_char,
-            s_port: SERV_PORT.unwrap(),
-            s_proto: SERV_PROTO
-                .unsafe_mut()
-                .as_mut()
-                .unwrap()
-                .as_mut_slice()
-                .as_mut_ptr() as *mut c_char,
-        };
-
-        if SERV_STAYOPEN == 0 {
-            endservent();
-        }
-        break &raw mut SERV_ENTRY as *mut servent;
-    }
+    SERV_STATE
+        .lock()
+        .getservent()
+        .unwrap_or(core::ptr::null_mut())
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endhostent.html>.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sethostent(stayopen: c_int) {
+    HOST_STATE.lock().sethostent(stayopen != 0);
+}
+
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endnetent.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn setnetent(stayopen: c_int) {
-    NET_STAYOPEN = stayopen;
-    if NETDB == 0 {
-        NETDB = Sys::open(c"/etc/networks".into(), O_RDONLY, 0).or_minus_one_errno()
-    } else {
-        Sys::lseek(NETDB, 0, SEEK_SET);
-        N_POS = 0;
-    }
+    NET_STATE.lock().setnetent(stayopen != 0);
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endprotoent.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn setprotoent(stayopen: c_int) {
-    PROTO_STAYOPEN = stayopen;
-    if PROTODB == 0 {
-        PROTODB = Sys::open(c"/etc/protocols".into(), O_RDONLY, 0).or_minus_one_errno()
-    } else {
-        Sys::lseek(PROTODB, 0, SEEK_SET);
-        P_POS = 0;
-    }
+    PROTO_STATE.lock().setprotoent(stayopen != 0);
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endservent.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn setservent(stayopen: c_int) {
-    SERV_STAYOPEN = stayopen;
-    if SERVDB == 0 {
-        SERVDB = Sys::open(c"/etc/services".into(), O_RDONLY, 0).or_minus_one_errno()
-    } else {
-        Sys::lseek(SERVDB, 0, SEEK_SET);
-        S_POS = 0;
-    }
+    SERV_STATE.lock().setservent(stayopen != 0);
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn getaddrinfo(
-    node: *const c_char,
-    service: *const c_char,
-    hints: *const addrinfo,
-    res: *mut *mut addrinfo,
-) -> c_int {
-    let node_opt = CStr::from_nullable_ptr(node);
-    let service_opt = CStr::from_nullable_ptr(service);
-
-    let hints_opt = if hints.is_null() { None } else { Some(&*hints) };
-
-    trace!(
-        "getaddrinfo({:?}, {:?}, {:?})",
-        node_opt.map(|c| str::from_utf8_unchecked(c.to_bytes())),
-        service_opt.map(|c| str::from_utf8_unchecked(c.to_bytes())),
-        hints_opt
-    );
-
+fn getaddrinfo_inner(
+    node_opt: Option<CStr>,
+    service_opt: Option<CStr>,
+    hints_opt: Option<&addrinfo>,
+) -> Result<Box<addrinfo>, AddrInfoErr> {
     //TODO: Use hints
     let mut ai_flags = hints_opt.map_or(0, |hints| hints.ai_flags);
-    let mut ai_family; // = hints_opt.map_or(AF_UNSPEC, |hints| hints.ai_family);
+    let mut ai_family = hints_opt.map_or(AF_UNSPEC, |hints| hints.ai_family);
     let ai_socktype = hints_opt.map_or(0, |hints| hints.ai_socktype);
     let mut ai_protocol; // = hints_opt.map_or(0, |hints| hints.ai_protocol);
 
-    *res = ptr::null_mut();
+    if ai_family == AF_INET6 && ai_flags == AI_ADDRCONFIG {
+        //TODO: support ipv6 lookup
+        return Err(AddrInfoErr::EAI_NONAME);
+    }
 
     let mut port = 0;
     if let Some(service) = service_opt {
         //TODO: Support other service definitions as well as AI_NUMERICSERV
-        match str::from_utf8_unchecked(service.to_bytes()).parse::<u16>() {
-            Ok(ok) => port = ok,
-            Err(_err) => (),
+        if let Ok(service) = str::from_utf8(service.to_bytes())
+            && let Ok(ok) = service.parse::<u16>()
+        {
+            port = ok;
         }
     }
-    let node = node_opt.unwrap_or_else(|| {
+    let node_cstr = node_opt.unwrap_or_else(|| {
         //TODO: Optimize by bypassing string parsing
         if ai_flags & AI_PASSIVE > 0 {
             c"0.0.0.0".into()
@@ -823,68 +586,109 @@ pub unsafe extern "C" fn getaddrinfo(
             c"127.0.0.1".into()
         }
     });
+    let node = str::from_utf8(node_cstr.to_bytes()).map_err(|_| AddrInfoErr::EAI_NONAME)?;
 
     let lookuphost = if ai_flags & AI_NUMERICHOST > 0 {
-        match parse_ipv4_string(str::from_utf8_unchecked(node.to_bytes())) {
-            Some(s_addr) => s_addr.into(),
-            None => {
-                return EAI_NONAME;
-            }
-        }
+        let s_addr = parse_ipv4_string(node).ok_or(AddrInfoErr::EAI_NONAME)?;
+
+        vec![in_addr { s_addr }]
     } else {
-        match lookup_host(str::from_utf8_unchecked(node.to_bytes())) {
-            Ok(lookuphost) => lookuphost,
-            Err(e) => {
-                platform::ERRNO.set(e);
-                return EAI_SYSTEM;
+        match lookup_host(node) {
+            Ok(hosts) => hosts,
+            Err(Errno(ETIMEDOUT)) => {
+                return Err(AddrInfoErr::EAI_AGAIN);
             }
+            Err(_) => return Err(AddrInfoErr::EAI_FAIL),
         }
     };
+
+    let mut first_info: Option<Box<addrinfo>> = None;
+    let mut last_info: Option<&mut addrinfo> = None;
 
     for in_addr in lookuphost {
         ai_family = AF_INET;
         ai_protocol = 0;
 
-        let ai_addr = Box::into_raw(Box::new(sockaddr_in {
-            sin_family: ai_family as sa_family_t,
+        let mut sockaddr = vec![0_u8; size_of::<sockaddr_in>()].into_boxed_slice();
+
+        *plain::from_mut_bytes(&mut sockaddr).unwrap() = sockaddr_in {
+            sin_family: sa_family_t::try_from(ai_family).expect("AF_INET is positive"),
             sin_port: htons(port),
             sin_addr: in_addr,
             sin_zero: [0; 8],
-        })) as *mut sockaddr;
-
-        let ai_addrlen = mem::size_of::<sockaddr_in>() as socklen_t;
+        };
 
         let ai_canonname = if ai_flags & AI_CANONNAME > 0 {
             if node_opt.is_none() {
-                return EAI_BADFLAGS;
+                return Err(AddrInfoErr::EAI_BADFLAGS);
             }
             ai_flags &= !AI_CANONNAME;
-            node.to_owned_cstring().into_raw()
+            Some(OwnedThinCStr::from(node_cstr))
         } else {
-            ptr::null_mut()
+            None
         };
 
-        let addrinfo = Box::new(addrinfo {
-            ai_flags: 0,
-            ai_family,
-            ai_socktype,
-            ai_protocol,
-            ai_addrlen,
-            ai_canonname,
-            ai_addr,
-            ai_next: ptr::null_mut(),
-        });
+        let addrinfo = Box::new(addrinfo::from_wrapped(WrappedAddrInfo {
+            flags: ai_flags,
+            family: ai_family,
+            socktype: ai_socktype,
+            protocol: ai_protocol,
+            sockaddr,
+            canonname: ai_canonname,
+        }));
 
-        let mut indirect = res;
-        while !(*indirect).is_null() {
-            indirect = &mut (**indirect).ai_next;
+        if let Some(last) = last_info {
+            let new_last = Box::leak(addrinfo);
+            last.ai_next = new_last;
+            last_info = Some(new_last);
+        } else {
+            first_info = Some(addrinfo);
+            last_info = first_info.as_deref_mut();
         }
-        *indirect = Box::into_raw(addrinfo);
     }
 
-    0
+    first_info.ok_or(AddrInfoErr::EAI_FAIL)
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/freeaddrinfo.html>.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn getaddrinfo(
+    node: *const c_char,
+    service: *const c_char,
+    hints: *const addrinfo,
+    res_out: *mut *mut addrinfo,
+) -> c_int {
+    let node_opt = unsafe { CStr::from_nullable_ptr(node) };
+    let service_opt = unsafe { CStr::from_nullable_ptr(service) };
+
+    let hints_opt = if hints.is_null() {
+        None
+    } else {
+        Some(unsafe { &*hints })
+    };
+
+    trace_log!(
+        "getaddrinfo({:?}, {:?}, {:?})",
+        node_opt,
+        service_opt,
+        hints_opt
+    );
+
+    match getaddrinfo_inner(node_opt, service_opt, hints_opt) {
+        Ok(list_first) => unsafe {
+            res_out.write(Box::into_raw(list_first));
+            0
+        },
+        Err(err) => {
+            unsafe {
+                res_out.write(core::ptr::null_mut());
+            }
+            err as c_int
+        }
+    }
+}
+
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/getnameinfo.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getnameinfo(
     addr: *const sockaddr,
@@ -899,7 +703,7 @@ pub unsafe extern "C" fn getnameinfo(
         return EAI_FAMILY;
     }
 
-    let sa = &*(addr as *const sockaddr_in);
+    let sa = unsafe { &*(addr.cast::<sockaddr_in>()) };
 
     if !serv.is_null() && servlen > 0 {
         if flags & NI_NUMERICSERV != 0 {
@@ -908,11 +712,17 @@ pub unsafe extern "C" fn getnameinfo(
             if (servlen as usize) <= port_bytes.len() {
                 return EAI_MEMORY; // Buffer too small
             }
-            ptr::copy_nonoverlapping(port_bytes.as_ptr() as *const c_char, serv, port_bytes.len());
-            *serv.add(port_bytes.len()) = 0;
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    port_bytes.as_ptr().cast::<c_char>(),
+                    serv,
+                    port_bytes.len(),
+                )
+            };
+            unsafe { *serv.add(port_bytes.len()) = 0 };
         } else {
             // TODO: Implement service name lookup (e.g., from /etc/services)
-            *serv = 0;
+            unsafe { *serv = 0 };
         }
     }
 
@@ -924,17 +734,19 @@ pub unsafe extern "C" fn getnameinfo(
             if (hostlen as usize) <= ip_bytes.len() {
                 return EAI_MEMORY; // Buffer too small
             }
-            ptr::copy_nonoverlapping(ip_bytes.as_ptr() as *const c_char, host, ip_bytes.len());
-            *host.add(ip_bytes.len()) = 0;
+            unsafe {
+                ptr::copy_nonoverlapping(ip_bytes.as_ptr().cast::<c_char>(), host, ip_bytes.len())
+            };
+            unsafe { *host.add(ip_bytes.len()) = 0 };
         } else {
-            match lookup_addr(sa.sin_addr.clone()).map(|host_names| host_names.into_iter().next()) {
+            match lookup_addr(&sa.sin_addr).map(|host_names| host_names.into_iter().next()) {
                 Ok(Some(hostname)) => {
                     if (hostlen as usize) <= hostname.len() {
                         return EAI_MEMORY; // Buffer too small
                     }
                     unsafe {
                         ptr::copy_nonoverlapping(
-                            hostname.as_ptr() as *const c_char,
+                            hostname.as_ptr().cast::<c_char>(),
                             host,
                             hostname.len(),
                         );
@@ -958,7 +770,7 @@ pub unsafe extern "C" fn getnameinfo(
                     }
                     unsafe {
                         ptr::copy_nonoverlapping(
-                            ip_bytes.as_ptr() as *const c_char,
+                            ip_bytes.as_ptr().cast::<c_char>(),
                             host,
                             ip_bytes.len(),
                         );
@@ -972,27 +784,16 @@ pub unsafe extern "C" fn getnameinfo(
     0
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/freeaddrinfo.html>.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn freeaddrinfo(res: *mut addrinfo) {
-    let mut ai = res;
-    while !ai.is_null() {
-        let bai = Box::from_raw(ai);
-        if !bai.ai_canonname.is_null() {
-            drop(CString::from_raw(bai.ai_canonname));
-        }
-        if !bai.ai_addr.is_null() {
-            if bai.ai_addrlen == mem::size_of::<sockaddr_in>() as socklen_t {
-                Box::from_raw(bai.ai_addr as *mut sockaddr_in);
-            } else if bai.ai_addrlen == mem::size_of::<sockaddr_in6>() as socklen_t {
-                Box::from_raw(bai.ai_addr as *mut sockaddr_in6);
-            } else {
-                eprintln!("freeaddrinfo: unknown ai_addrlen {}", bai.ai_addrlen);
-            }
-        }
-        ai = bai.ai_next;
+pub extern "C" fn freeaddrinfo(mut res: Box<addrinfo>) {
+    // all deallocations are done automagically here using RAII
+    while let (_wrapped, Some(next)) = res.into_wrapped() {
+        res = next;
     }
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/gai_strerror.html>.
 #[unsafe(no_mangle)]
 pub const extern "C" fn gai_strerror(errcode: c_int) -> *const c_char {
     match errcode {
@@ -1038,7 +839,7 @@ pub const extern "C" fn hstrerror(errcode: c_int) -> *const c_char {
 ///
 /// # Arguments
 /// * `prefix` - An optional prefix to prepend to the error message. May be null or an empty
-/// (`""`) C string.
+///   (`""`) C string.
 ///
 /// # Safety
 /// Like [`crate::header::stdio::perror`], `prefix` should be a valid, NUL terminated C string if
@@ -1048,17 +849,19 @@ pub const extern "C" fn hstrerror(errcode: c_int) -> *const c_char {
 /// [`H_ERRNO`], [`hstrerror`], [`herror`], and other functions are deprecated as of
 /// POSIX.1-2001 and removed as of POSIX.1-2008. These functions are provided for backwards
 /// compatibility but should not be used by new code.
+#[expect(clippy::not_unsafe_ptr_arg_deref, reason = "see safety note")]
 #[unsafe(no_mangle)]
 #[deprecated]
 pub extern "C" fn herror(prefix: *const c_char) {
     let code = H_ERRNO.get();
     // Safety: `hstrerror` handles every error code case and always returns a valid C string
     let error = unsafe {
+        #[expect(deprecated)]
         let msg_cstr = CStr::from_ptr(hstrerror(code));
         str::from_utf8_unchecked(msg_cstr.to_bytes())
     };
 
-    let mut writer = platform::FileWriter::new(2);
+    let mut writer = crate::platform::FileWriter::new(2);
     // Prefix is optional
     match unsafe { CStr::from_nullable_ptr(prefix) }
         .and_then(|prefix| str::from_utf8(prefix.to_bytes()).ok())

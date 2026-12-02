@@ -1,8 +1,8 @@
 use super::gen_salt;
-use crate::platform::types::*;
+use crate::platform::types::{c_uchar, c_uint};
 use alloc::string::{String, ToString};
 use base64ct::{Base64Bcrypt, Encoding};
-use core::{str, u32};
+use core::str;
 use scrypt::{Params, scrypt};
 
 /// Map for encoding and decoding
@@ -29,14 +29,12 @@ fn dencode_uint(value: &str) -> Option<c_uint> {
         return None;
     }
 
-    let result = value
+    value
         .chars()
         .enumerate()
         .try_fold(0 as c_uint, |acc, (i, c)| {
             acc.checked_add((to_digit(c, 30)? as c_uint) << (i * 6))
-        });
-
-    Some(result?)
+        })
 }
 
 /// Reads settings for password encryption
@@ -49,12 +47,13 @@ fn dencode_uint(value: &str) -> Option<c_uint> {
 ///
 /// * `Option<(c_uchar, c_uint, c_uint, String)>` - Returns a tuple containing the settings if successful, otherwise None
 fn read_setting(setting: &str) -> Option<(c_uchar, c_uint, c_uint, String)> {
-    let nlog2 = to_digit(setting.chars().next()?, 30)? as c_uchar;
+    let nlog2 = c_uchar::try_from(to_digit(setting.chars().next()?, 30)?)
+        .expect("digit should be within range");
     let r = dencode_uint(&setting[1..6])?;
     let p = dencode_uint(&setting[6..11])?;
 
     let salt = &setting[11..];
-    let actual_salt = if salt.len() > 0 {
+    let actual_salt = if !salt.is_empty() {
         salt.to_string()
     } else {
         gen_salt()?
@@ -94,7 +93,7 @@ fn read_setting(setting: &str) -> Option<(c_uchar, c_uint, c_uint, String)> {
 /// # Note
 /// The `crypt_scrypt` function uses the Scrypt key derivation function for hashing.
 /// The output of the Scrypt operation is base64-encoded using the BCrypt variant of base64.
-pub fn crypt_scrypt(passw: &str, setting: &str) -> Option<String> {
+pub fn crypt_scrypt(passw: &[u8], setting: &str) -> Option<String> {
     if setting.len() < 14 {
         return None;
     }
@@ -104,7 +103,7 @@ pub fn crypt_scrypt(passw: &str, setting: &str) -> Option<String> {
     let params = Params::new(nlog2, r, p, 32).ok()?;
     let mut output = [0u8; 32];
 
-    scrypt(passw.as_bytes(), salt.as_bytes(), &params, &mut output).ok()?;
+    scrypt(passw, salt.as_bytes(), &params, &mut output).ok()?;
 
     Some(format!(
         "$7${}${}${}",

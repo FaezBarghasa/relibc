@@ -1,6 +1,6 @@
 #![no_std]
 #![allow(internal_features)]
-#![feature(core_intrinsics)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 use core::{
     arch::asm,
@@ -23,7 +23,7 @@ pub struct GenericTcb<Os, Platform> {
 }
 impl<Os, Platform> GenericTcb<Os, Platform> {
     /// Architecture specific code to read a usize from the TCB - aarch64
-    #[allow(unsafe_op_in_unsafe_fn)]
+    #[expect(unsafe_op_in_unsafe_fn)]
     #[inline(always)]
     #[cfg(target_arch = "aarch64")]
     pub unsafe fn arch_read_self() -> *mut Self {
@@ -33,7 +33,7 @@ impl<Os, Platform> GenericTcb<Os, Platform> {
     }
 
     /// Architecture specific code to read a usize from the TCB - x86
-    #[allow(unsafe_op_in_unsafe_fn)]
+    #[expect(unsafe_op_in_unsafe_fn)]
     #[inline(always)]
     #[cfg(target_arch = "x86")]
     pub unsafe fn arch_read_self() -> *mut Self {
@@ -49,7 +49,7 @@ impl<Os, Platform> GenericTcb<Os, Platform> {
     }
 
     /// Architecture specific code to read a usize from the TCB - x86_64
-    #[allow(unsafe_op_in_unsafe_fn)]
+    #[expect(unsafe_op_in_unsafe_fn)]
     #[inline(always)]
     #[cfg(target_arch = "x86_64")]
     pub unsafe fn arch_read_self() -> *mut Self {
@@ -64,7 +64,7 @@ impl<Os, Platform> GenericTcb<Os, Platform> {
     }
 
     /// Architecture specific code to read a usize from the TCB - riscv64
-    #[allow(unsafe_op_in_unsafe_fn)]
+    #[expect(unsafe_op_in_unsafe_fn)]
     #[inline(always)]
     #[cfg(target_arch = "riscv64")]
     unsafe fn arch_read_self() -> *mut Self {
@@ -88,6 +88,7 @@ impl<Os, Platform> GenericTcb<Os, Platform> {
         unsafe { Some(&mut *Self::current_ptr()?) }
     }
 }
+<<<<<<< HEAD
 pub fn panic_notls(_msg: impl core::fmt::Display) -> ! {
     // TODO: actually print _msg, perhaps by having panic_notls take a `T: DebugBackend` that can
     // propagate until called by e.g. relibc start
@@ -124,3 +125,5 @@ impl<T> ExpectTlsFree for Option<T> {
         }
     }
 }
+=======
+>>>>>>> upstream/master

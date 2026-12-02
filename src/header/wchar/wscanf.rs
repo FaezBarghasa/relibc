@@ -1,8 +1,11 @@
-use super::lookaheadreader::LookAheadReader;
-use crate::platform::types::*;
-use alloc::{string::String, vec::Vec};
+use crate::{
+    c_str::{self, WStr},
+    header::stdio::{reader::Reader, scanf::inner_scanf},
+    platform::types::c_int,
+};
 use core::ffi::VaList as va_list;
 
+<<<<<<< HEAD
 #[derive(PartialEq, Eq)]
 enum IntKind {
     Byte,
@@ -508,6 +511,10 @@ unsafe fn inner_scanf(
 
 pub unsafe fn scanf(r: LookAheadReader, format: *const wchar_t, ap: va_list) -> c_int {
     match inner_scanf(r, format, ap) {
+=======
+pub unsafe fn scanf(r: Reader<'_, c_str::Wide>, format: WStr, ap: va_list) -> c_int {
+    match unsafe { inner_scanf::<c_str::Wide>(r, format.into(), ap) } {
+>>>>>>> upstream/master
         Ok(n) => n,
         Err(n) => n,
     }

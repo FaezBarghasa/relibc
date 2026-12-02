@@ -1,5 +1,6 @@
 #![no_std]
 #![allow(internal_features)]
+<<<<<<< HEAD
 #![feature(
     asm_const,
     core_intrinsics,
@@ -18,13 +19,27 @@ use core::{
 
 use c_rt::ExpectTlsFree;
 use generic_rt::GenericTcb;
+=======
+#![deny(unsafe_op_in_unsafe_fn)]
+#![feature(core_intrinsics, int_roundings, slice_ptr_get, sync_unsafe_cell)]
+#![forbid(unreachable_patterns)]
+
+use core::cell::UnsafeCell;
+
+use generic_rt::GenericTcb;
+use redox_protocols::protocol::ProcMeta;
+>>>>>>> upstream/master
 use syscall::Sigcontrol;
 
 use self::{
     proc::{FdGuard, FdGuardUpper, STATIC_PROC_INFO},
+<<<<<<< HEAD
     protocol::ProcMeta,
     start::Stack,
+=======
+>>>>>>> upstream/master
     sync::Mutex,
+    sys::FdTbl,
 };
 
 extern crate alloc;
@@ -56,10 +71,13 @@ pub mod proc;
 #[path = "../../src/platform/auxv_defs.rs"]
 pub mod auxv_defs;
 
+<<<<<<< HEAD
 // Local Redox-specific auxv constants (unconditionally compiled)
 mod auxv_constants;
 
 pub mod protocol;
+=======
+>>>>>>> upstream/master
 pub mod signal;
 pub mod start;
 pub mod sync;
@@ -107,6 +125,11 @@ pub fn new_tcb(stack: Stack) -> Tcb {
     }
 }
 
+// TODO: Remove this by keeping the TCB initialized during exec
+// and informing ld.so through some other way.
+pub static TLS_ACTIVATED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
 /// OS and architecture specific code to activate TLS - Redox aarch64
 #[allow(unsafe_op_in_unsafe_fn)]
 #[cfg(target_arch = "aarch64")]
@@ -115,6 +138,7 @@ pub unsafe fn tcb_activate(tcb: &Tcb) {
         "msr tpidr_el0, {}",
         in(reg) tcb,
     );
+    TLS_ACTIVATED.store(true, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// OS and architecture specific code to activate TLS - Redox x86
@@ -123,17 +147,26 @@ pub unsafe fn tcb_activate(tcb: &Tcb) {
 pub unsafe fn tcb_activate(tcb: &Tcb) {
     let mut env = syscall::EnvRegisters::default();
 
+<<<<<<< HEAD
     let file = tcb
         .os_specific
         .thread_fd()
         .dup(b"regs/env")
         .expect_notls("failed to open handle for process registers");
+=======
+    let file_fd = crate::sys::dup_into_upper_raw(tcb.thread_fd().as_raw_fd(), b"regs/env")
+        .expect("failed to open handle for process registers");
+>>>>>>> upstream/master
 
-    file.read(&mut env).expect_notls("failed to read gsbase");
+    syscall::read(file_fd, &mut env).expect("failed to read gsbase");
 
     env.gsbase = tcb.tls_end as u32;
 
-    file.write(&env).expect_notls("failed to write gsbase");
+    syscall::write(file_fd, &env).expect("failed to write gsbase");
+
+    let _ = crate::sys::close_raw(file_fd);
+
+    TLS_ACTIVATED.store(true, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// OS and architecture specific code to activate TLS - Redox x86_64
@@ -142,17 +175,26 @@ pub unsafe fn tcb_activate(tcb: &Tcb) {
 pub unsafe fn tcb_activate(tcb: &Tcb) {
     let mut env = syscall::EnvRegisters::default();
 
+<<<<<<< HEAD
     let file = tcb
         .os_specific
         .thread_fd()
         .dup(b"regs/env")
         .expect_notls("failed to open handle for process registers");
+=======
+    let file_fd = crate::sys::dup_into_upper_raw(tcb.thread_fd().as_raw_fd(), b"regs/env")
+        .expect("failed to open handle for process registers");
+>>>>>>> upstream/master
 
-    file.read(&mut env).expect_notls("failed to read fsbase");
+    syscall::read(file_fd, &mut env).expect("failed to read fsbase");
 
     env.fsbase = tcb as *const Tcb as u64;
 
-    file.write(&env).expect_notls("failed to write fsbase");
+    syscall::write(file_fd, &env).expect("failed to write fsbase");
+
+    let _ = crate::sys::close_raw(file_fd);
+
+    TLS_ACTIVATED.store(true, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// OS and architecture specific code to activate TLS - Redox riscv64
@@ -163,6 +205,7 @@ pub unsafe fn tcb_activate(tcb: &Tcb) {
         "mv tp, {}",
         in(reg) tcb,
     );
+    TLS_ACTIVATED.store(true, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// Initialize redox-rt in situations where relibc is not used
@@ -192,12 +235,25 @@ pub unsafe fn initialize_freestanding(this_thr_fd: FdGuardUpper) -> &'static FdG
     page.tcb_len = syscall::PAGE_SIZE;
     page.tls_end = (page as *mut Tcb).cast();
 
+    let cur_filetable_fd = syscall::dup_into(
+        this_thr_fd.as_raw_fd(),
+        this_thr_fd.as_raw_fd() + 1,
+        b"filetable-binary",
+    )
+    .expect("failed to open filetable-binary");
+
+    current_filetable()
+        .init_from_fd(FdGuard::new(cur_filetable_fd).to_upper().unwrap())
+        .expect("failed to populate fds");
+
     // Make sure to use ptr::write to prevent dropping the existing FdGuard
     page.os_specific.thr_fd.get().write(Some(this_thr_fd));
 
     unsafe {
         tcb_activate(page);
     }
+    TLS_ACTIVATED.store(true, core::sync::atomic::Ordering::Relaxed);
+
     initialize();
 
     (*page.os_specific.thr_fd.get()).as_ref().unwrap()
@@ -207,7 +263,10 @@ pub(crate) fn read_proc_meta(proc: &FdGuardUpper) -> syscall::Result<ProcMeta> {
     proc.read(&mut bytes)?;
     Ok(*plain::from_bytes::<ProcMeta>(&bytes).unwrap())
 }
-pub unsafe fn initialize(#[cfg(feature = "proc")] proc_fd: FdGuardUpper) {
+pub unsafe fn initialize(
+    #[cfg(feature = "proc")] proc_fd: FdGuardUpper,
+    #[cfg(feature = "proc")] ns_fd: Option<FdGuardUpper>,
+) {
     #[cfg(feature = "proc")]
     let metadata = read_proc_meta(&proc_fd).unwrap();
 
@@ -225,12 +284,10 @@ pub unsafe fn initialize(#[cfg(feature = "proc")] proc_fd: FdGuardUpper) {
             pid: metadata.pid,
 
             #[cfg(feature = "proc")]
-            proc_fd: MaybeUninit::new(proc_fd),
+            proc_fd: Some(proc_fd),
 
             #[cfg(not(feature = "proc"))]
-            proc_fd: MaybeUninit::uninit(),
-
-            has_proc_fd: cfg!(feature = "proc"),
+            proc_fd: None,
         })
     };
 
@@ -244,15 +301,14 @@ pub unsafe fn initialize(#[cfg(feature = "proc")] proc_fd: FdGuardUpper) {
             egid: metadata.egid,
             rgid: metadata.rgid,
             sgid: metadata.sgid,
+            ns_fd,
         };
     }
 }
 
-#[repr(C)] // TODO: is repr(C) required?
 pub(crate) struct StaticProcInfo {
     pid: u32,
-    proc_fd: MaybeUninit<FdGuardUpper>,
-    has_proc_fd: bool,
+    proc_fd: Option<FdGuardUpper>,
 }
 pub struct DynamicProcInfo {
     pub pgid: u32,
@@ -262,6 +318,7 @@ pub struct DynamicProcInfo {
     pub egid: u32,
     pub rgid: u32,
     pub sgid: u32,
+    pub ns_fd: Option<FdGuardUpper>,
 }
 
 static DYNAMIC_PROC_INFO: Mutex<DynamicProcInfo> = Mutex::new(DynamicProcInfo {
@@ -272,6 +329,7 @@ static DYNAMIC_PROC_INFO: Mutex<DynamicProcInfo> = Mutex::new(DynamicProcInfo {
     rgid: u32::MAX,
     egid: u32::MAX,
     sgid: u32::MAX,
+    ns_fd: None,
 });
 
 #[inline]
@@ -281,16 +339,45 @@ pub(crate) fn static_proc_info() -> &'static StaticProcInfo {
 #[inline]
 pub fn current_proc_fd() -> &'static FdGuardUpper {
     let info = static_proc_info();
-    assert!(info.has_proc_fd);
-    unsafe { info.proc_fd.assume_init_ref() }
+    info.proc_fd.as_ref().unwrap()
 }
-
+#[inline]
+pub fn current_namespace_fd() -> syscall::Result<usize> {
+    DYNAMIC_PROC_INFO
+        .lock()
+        .ns_fd
+        .as_ref()
+        .map(|g| g.as_raw_fd())
+        .ok_or(syscall::Error::new(syscall::ENOENT))
+}
 struct ChildHookCommonArgs {
     new_thr_fd: FdGuard,
     new_proc_fd: Option<FdGuard>,
+    new_filetable_fd: FdGuardUpper,
 }
 
 unsafe fn child_hook_common(args: ChildHookCommonArgs) {
+    let new_filetable_fd = args.new_filetable_fd;
+
+    let old_filetable_fd;
+    {
+        let fdtbl = current_filetable();
+        old_filetable_fd = fdtbl.take();
+        fdtbl.set_fd(new_filetable_fd);
+        let mut guard = fdtbl.inner.lock();
+        guard
+            .override_at(args.new_thr_fd.as_raw_fd(), None)
+            .expect("failed to add new_thr_fd");
+        if let Some(new_proc_fd) = args.new_proc_fd.as_ref() {
+            guard
+                .override_at(new_proc_fd.as_raw_fd(), None)
+                .expect("failed to add new_proc_fd");
+        }
+        if let Some(ref old) = old_filetable_fd {
+            let _ = guard.remove(old.as_raw_fd());
+        }
+    }
+
     let new_thr_fd = args.new_thr_fd.to_upper().unwrap();
     let new_proc_fd = args.new_proc_fd.map(|x| x.to_upper().unwrap());
 
@@ -315,8 +402,7 @@ unsafe fn child_hook_common(args: ChildHookCommonArgs) {
             .get()
             .replace(StaticProcInfo {
                 pid: metadata.pid,
-                has_proc_fd: new_proc_fd.is_some(),
-                proc_fd: new_proc_fd.map_or_else(MaybeUninit::uninit, MaybeUninit::new),
+                proc_fd: new_proc_fd,
             })
             .proc_fd
     };
@@ -324,4 +410,13 @@ unsafe fn child_hook_common(args: ChildHookCommonArgs) {
 
     let old_thr_fd = unsafe { RtTcb::current().thr_fd.get().replace(Some(new_thr_fd)) };
     drop(old_thr_fd);
+
+    drop(old_filetable_fd);
+}
+
+pub static FILETABLE: FdTbl = FdTbl::new();
+
+#[inline]
+pub fn current_filetable() -> &'static FdTbl {
+    &FILETABLE
 }

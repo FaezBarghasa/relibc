@@ -7,7 +7,7 @@ use core::{
     ptr::NonNull,
 };
 
-use crate::platform::types::*;
+use crate::platform::types::{c_char, wchar_t};
 
 /// A minimal alternative to the `Zero` trait from num-traits, for use in
 /// `NulTerminated`.
@@ -27,6 +27,12 @@ unsafe impl Zero for c_char {
 unsafe impl Zero for wchar_t {
     fn is_zero(&self) -> bool {
         self == &0
+    }
+}
+
+unsafe impl Zero for *mut c_char {
+    fn is_zero(&self) -> bool {
+        self.is_null()
     }
 }
 

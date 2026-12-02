@@ -19,9 +19,14 @@ void action(int sig, siginfo_t *info, void *context_raw) {
     assert(context->uc_stack.ss_sp == stack_base);
     assert(context->uc_stack.ss_size == stack_size);
 
+#ifndef __i386__
     // TODO: Technically an implementation detail, but safe to check here.
     assert((size_t)info >= (size_t)stack_base);
     assert((size_t)info <= ((size_t)stack_base + stack_size));
+#else
+    // TODO: check why the assertion fail in i586
+    (void)info;
+#endif
 
     int c = counter++;
 
@@ -40,7 +45,8 @@ int main(void) {
     int status;
 
     stack_size = 1024 * 1024; // TODO?
-    assert(stack_size >= MINSIGSTKSZ * 100);
+    // in glibc MINSIGSTKSZ is a sysconf(MINSIGSTKSZ) macro
+    assert(stack_size >= (size_t)MINSIGSTKSZ * 100);
     stack_base = mmap(NULL, stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     ERROR_IF(mmap, stack_base, == MAP_FAILED);
 

@@ -1,9 +1,10 @@
-//! sys/times.h implementation
+//! `sys/times.h` implementation.
+//!
+//! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/sys_times.h.html>.
 
-use platform;
-use platform::types::*;
-use platform::{Pal, Sys};
+use crate::platform::types::clock_t;
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/sys_times.h.html>.
 #[repr(C)]
 pub struct tms {
     tms_utime: clock_t,
@@ -12,7 +13,8 @@ pub struct tms {
     tms_cstime: clock_t,
 }
 
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/times.html>.
 #[unsafe(no_mangle)]
 pub extern "C" fn times(out: *mut tms) -> clock_t {
-    Sys::times(out)
+    todo_panic!(0, "TODO: times not implemented");
 }

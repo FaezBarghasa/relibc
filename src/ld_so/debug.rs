@@ -1,15 +1,17 @@
-use crate::{c_str::CString, platform::types::*};
+use crate::{c_str::CStr, platform::types::c_char};
 use alloc::boxed::Box;
 use core::ptr;
+
+// TODO: use libredox structs instead?
 
 #[repr(C)]
 pub enum RTLDState {
     /// Mapping change is complete.
-    RT_CONSISTENT,
+    RtConsistent,
     /// Beginning to add a new object.
-    RT_ADD,
+    RtAdd,
     /// Beginning to remove an object mapping.
-    RT_DELETE,
+    RtDelete,
 }
 
 /// Data structure for sharing debugging information from the
@@ -39,26 +41,47 @@ pub struct RTLDDebug {
 impl RTLDDebug {
     const NEW: Self = RTLDDebug {
         r_version: 1,
-        r_map: 0 as *mut LinkMap,
+        r_map: ptr::null_mut::<LinkMap>(),
         r_brk: _dl_debug_state,
-        state: RTLDState::RT_CONSISTENT,
+        state: RTLDState::RtConsistent,
         r_ldbase: 0,
     };
 
-    pub fn insert(&mut self, l_addr: usize, name: &str, l_ld: usize) {
-        if self.r_map.is_null() {
+    pub fn insert(&mut self, l_addr: usize, name: &CStr, l_ld: usize) -> LinkMapGuard {
+        let node = if self.r_map.is_null() {
             self.r_map = LinkMap::new_with_args(l_addr, name, l_ld);
+            self.r_map
         } else {
-            unsafe { (*self.r_map).add_object(l_addr, name, l_ld) };
-        }
+            unsafe { (*self.r_map).add_object(l_addr, name, l_ld) }
+        };
+        LinkMapGuard(node)
     }
-    pub fn insert_first(&mut self, l_addr: usize, name: &str, l_ld: usize) {
+    pub fn insert_first(&mut self, l_addr: usize, name: &CStr, l_ld: usize) -> LinkMapGuard {
         if self.r_map.is_null() {
             self.r_map = LinkMap::new_with_args(l_addr, name, l_ld);
         } else {
             let tmp = self.r_map;
             self.r_map = LinkMap::new_with_args(l_addr, name, l_ld);
             unsafe { (*self.r_map).link(&mut *tmp) };
+        }
+        LinkMapGuard(self.r_map)
+    }
+    unsafe fn remove(&mut self, node: *mut LinkMap) {
+        unsafe {
+            let prev = (*node).l_prev;
+            let next = (*node).l_next;
+
+            if !prev.is_null() {
+                (*prev).l_next = next;
+            } else {
+                self.r_map = next;
+            }
+
+            if !next.is_null() {
+                (*next).l_prev = prev;
+            }
+
+            LinkMap::remove(node);
         }
     }
 }
@@ -85,6 +108,11 @@ struct LinkMap {
     l_ld: usize,
     l_next: *mut LinkMap,
     l_prev: *mut LinkMap,
+
+    // these are internally known to procmgr
+    l_symtab: usize,
+    l_symtab_count: usize,
+    l_strtab: usize,
 }
 
 impl LinkMap {
@@ -95,25 +123,27 @@ impl LinkMap {
             l_ld: 0,
             l_next: ptr::null_mut(),
             l_prev: ptr::null_mut(),
+            l_symtab: 0,
+            l_symtab_count: 0,
+            l_strtab: 0,
         });
         Box::into_raw(map)
     }
     fn link(&mut self, map: &mut LinkMap) {
-        map.l_prev = self as *mut LinkMap;
-        self.l_next = map as *mut LinkMap;
+        map.l_prev = ptr::from_mut::<LinkMap>(self);
+        self.l_next = ptr::from_mut::<LinkMap>(map);
     }
-    fn new_with_args(l_addr: usize, name: &str, l_ld: usize) -> *mut Self {
+    fn new_with_args(l_addr: usize, name: &CStr, l_ld: usize) -> *mut Self {
         let map = LinkMap::new();
         unsafe {
             (*map).l_addr = l_addr;
             (*map).l_ld = l_ld;
-            let c_name = CString::new(name).unwrap();
-            (*map).l_name = c_name.into_raw() as *const c_char;
+            (*map).l_name = name.as_ptr();
         }
         map
     }
 
-    fn add_object(&mut self, l_addr: usize, name: &str, l_ld: usize) {
+    fn add_object(&mut self, l_addr: usize, name: &CStr, l_ld: usize) -> *mut Self {
         let node = LinkMap::new_with_args(l_addr, name, l_ld);
         let mut last = self;
         while !last.l_next.is_null() {
@@ -123,6 +153,40 @@ impl LinkMap {
             (*node).l_prev = last;
             last.l_next = node;
         }
+        node
+    }
+    unsafe fn remove(node: *mut Self) {
+        // SAFETY: caller handle linked list removal already
+        unsafe { drop(Box::from_raw(node)) };
+    }
+}
+
+pub struct LinkMapGuard(*mut LinkMap);
+
+unsafe impl Send for LinkMapGuard {}
+unsafe impl Sync for LinkMapGuard {}
+
+impl LinkMapGuard {
+    pub unsafe fn add_symtab(&self, l_symtab: usize, l_symtab_count: usize, l_strtab: usize) {
+        let node = unsafe { &mut *self.0 };
+        node.l_symtab = l_symtab;
+        node.l_symtab_count = l_symtab_count;
+        node.l_strtab = l_strtab;
+    }
+}
+
+impl Drop for LinkMapGuard {
+    fn drop(&mut self) {
+        if self.0.is_null() {
+            return;
+        }
+        _r_debug.lock().state = RTLDState::RtDelete;
+        _dl_debug_state();
+
+        unsafe { _r_debug.lock().remove(self.0) };
+
+        _r_debug.lock().state = RTLDState::RtConsistent;
+        _dl_debug_state();
     }
 }
 

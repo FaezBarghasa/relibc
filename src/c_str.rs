@@ -1,13 +1,10 @@
 //! Nul-terminated byte strings.
 
-use core::{marker::PhantomData, ptr::NonNull, str::Utf8Error};
+use core::{alloc::Layout, marker::PhantomData, ptr::NonNull, str::Utf8Error};
 
-use alloc::{
-    borrow::{Cow, ToOwned},
-    string::String,
-};
+use alloc::{borrow::Cow, boxed::Box, string::String};
 
-use crate::platform::types::{c_char, c_int, wchar_t};
+use crate::platform::types::{c_char, wchar_t};
 
 mod private {
     pub trait Sealed {}
@@ -40,6 +37,8 @@ pub trait Kind: private::Sealed + Copy + 'static {
     unsafe fn strlen(s: *const Self::C) -> usize;
     unsafe fn strchr(s: *const Self::C, c: Self::C) -> *const Self::C;
     unsafe fn strchrnul(s: *const Self::C, c: Self::C) -> *const Self::C;
+    unsafe fn strncmp(s1: *const Self::C, s2: *const Self::C, n: usize) -> core::cmp::Ordering;
+    unsafe fn strncasecmp(s1: *const Self::C, s2: *const Self::C, n: usize) -> core::cmp::Ordering;
 }
 impl Kind for Thin {
     type C = c_char;
@@ -49,13 +48,19 @@ impl Kind for Thin {
     const IS_THIN_NOT_WIDE: bool = true;
 
     unsafe fn strlen(s: *const c_char) -> usize {
-        crate::header::string::strlen(s)
+        unsafe { crate::header::string::strlen(s) }
     }
     unsafe fn strchr(s: *const c_char, c: c_char) -> *const c_char {
-        crate::header::string::strchr(s, c.into())
+        unsafe { crate::header::string::strchr(s, c.into()) }
     }
     unsafe fn strchrnul(s: *const c_char, c: c_char) -> *const c_char {
-        crate::header::string::strchrnul(s, c.into())
+        unsafe { crate::header::string::strchrnul(s, c.into()) }
+    }
+    unsafe fn strncmp(s1: *const Self::C, s2: *const Self::C, n: usize) -> core::cmp::Ordering {
+        unsafe { crate::header::string::strncmp(s1, s2, n) }.cmp(&0)
+    }
+    unsafe fn strncasecmp(s1: *const Self::C, s2: *const Self::C, n: usize) -> core::cmp::Ordering {
+        unsafe { crate::header::strings::strncasecmp(s1, s2, n) }.cmp(&0)
     }
     fn r2c(c: u8) -> c_char {
         c as _
@@ -78,17 +83,23 @@ impl Kind for Wide {
     const IS_THIN_NOT_WIDE: bool = false;
 
     unsafe fn strlen(s: *const Self::C) -> usize {
-        crate::header::wchar::wcslen(s)
+        unsafe { crate::header::wchar::wcslen(s) }
     }
     unsafe fn strchr(s: *const Self::C, c: Self::C) -> *const Self::C {
-        crate::header::wchar::wcschr(s, c)
+        unsafe { crate::header::wchar::wcschr(s, c) }
     }
     unsafe fn strchrnul(mut s: *const Self::C, c: Self::C) -> *const Self::C {
         // TODO: optimized function
-        while s.read() != c && s.read() != 0 {
-            s = s.add(1);
+        while unsafe { s.read() } != c && unsafe { s.read() } != 0 {
+            s = unsafe { s.add(1) };
         }
         s
+    }
+    unsafe fn strncmp(s1: *const Self::C, s2: *const Self::C, n: usize) -> core::cmp::Ordering {
+        unsafe { crate::header::wchar::wcsncmp(s1, s2, n) }.cmp(&0)
+    }
+    unsafe fn strncasecmp(s1: *const Self::C, s2: *const Self::C, n: usize) -> core::cmp::Ordering {
+        unsafe { crate::header::wchar::wcsncasecmp(s1, s2, n) }.cmp(&0)
     }
     fn r2c(c: Self::Char) -> Self::C {
         c as _
@@ -96,15 +107,18 @@ impl Kind for Wide {
     fn c2r(c: Self::C) -> Self::Char {
         c as _
     }
-    fn chars_from_bytes(b: &[u8]) -> Option<&[Self::Char]> {
+    fn chars_from_bytes(_: &[u8]) -> Option<&[Self::Char]> {
         None
     }
-    fn chars_to_bytes(c: &[Self::Char]) -> Option<&[u8]> {
+    fn chars_to_bytes(_: &[Self::Char]) -> Option<&[u8]> {
         None
     }
 }
 
-/// Safe wrapper for immutable borrowed C strings, guaranteed to be the same layout as `*const u8`.
+/// Safe wrapper for immutable borrowed C strings, guaranteed to be the same layout as `*const u8`
+/// (nonnull).
+///
+/// As such, `Option<CStr>` is also guaranteed to be layout-compatible with nullable `*const u8`.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct NulStr<'a, T: Kind> {
@@ -120,7 +134,7 @@ impl<'a, T: Kind> NulStr<'a, T> {
     /// The ptr must be valid up to and including the first NUL byte from the base ptr.
     pub const unsafe fn from_ptr(ptr: *const T::C) -> Self {
         Self {
-            ptr: NonNull::new_unchecked(ptr as *mut T::C),
+            ptr: unsafe { NonNull::new_unchecked(ptr.cast_mut()) },
             _marker: PhantomData,
         }
     }
@@ -128,11 +142,12 @@ impl<'a, T: Kind> NulStr<'a, T> {
         if ptr.is_null() {
             None
         } else {
-            Some(Self::from_ptr(ptr))
+            Some(unsafe { Self::from_ptr(ptr) })
         }
     }
     /// Look for the closest occurence of `c`, and if found, split the string into a slice up to
     /// that byte and a `CStr` starting at that byte.
+    #[expect(clippy::type_complexity)]
     #[inline]
     #[doc(alias = "strchrnul")]
     pub fn find_get_subslice_or_all(
@@ -165,7 +180,7 @@ impl<'a, T: Kind> NulStr<'a, T> {
         let index = unsafe {
             // SAFETY: the sub-pointer as returned by strchr must be derived from the same
             // allocation
-            substr.as_ptr().offset_from(self.as_ptr()) as usize
+            substr.as_ptr().offset_from(self.as_ptr()).cast_unsigned()
         };
         unsafe { core::slice::from_raw_parts(self.as_ptr().cast::<T::Char>(), index) }
     }
@@ -242,7 +257,7 @@ impl<'a, T: Kind> NulStr<'a, T> {
         self.ptr.as_ptr()
     }
     pub const unsafe fn from_chars_with_nul_unchecked(chars: &'a [T::Char]) -> Self {
-        Self::from_ptr(chars.as_ptr().cast())
+        unsafe { Self::from_ptr(chars.as_ptr().cast()) }
     }
     pub fn from_chars_with_nul(chars: &'a [T::Char]) -> Result<Self, FromCharsWithNulError> {
         if chars.last() != Some(&T::NUL) || chars[..chars.len() - 1].contains(&T::NUL) {
@@ -265,13 +280,114 @@ impl<'a, T: Kind> NulStr<'a, T> {
         self.to_chars().len()
     }
     #[inline]
-    pub fn is_empty(&self) -> bool {
+    pub fn is_empty(self) -> bool {
         self.first() == T::NUL
+    }
+
+    /// Advances this pointer by `n`, simultaneously getting the slice
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that `n` is less than `self.len() + 1`.
+    #[inline]
+    pub unsafe fn advance_unchecked(self, n: usize) -> (&'a [T::Char], Self) {
+        debug_assert!(n < self.len() + 1, "UB");
+
+        let until = unsafe { core::slice::from_raw_parts(self.as_ptr().cast::<T::Char>(), n) };
+        let then = unsafe { Self::from_ptr(self.as_ptr().add(n)) };
+
+        (until, then)
+    }
+    /// If the string starts with `prefix`, return `Some(next)`.
+    #[inline]
+    pub fn strip_prefix(self, prefix: &[T::Char]) -> Option<Self> {
+        self.strip_prefix_full(prefix).map(|(_, n)| n)
+    }
+
+    /// If the string starts with `prefix`, return `Some((prefix_slice, next))`, otherwise return
+    /// `None`.
+    ///
+    /// It's a logic error for the prefix to contain NUL bytes.
+    #[inline]
+    pub fn strip_prefix_full(self, prefix: &[T::Char]) -> Option<(&'a [T::Char], Self)> {
+        assert!(!prefix.contains(&T::NUL));
+
+        // SAFETY:
+        // - strncmp can never read `prefix` out-of-bounds as it's already limited by its length
+        // - strncmp will never read `self` out-of-bounds as it respects the NUL terminator
+        if unsafe { T::strncmp(self.as_ptr(), prefix.as_ptr().cast::<T::C>(), prefix.len()) }
+            != core::cmp::Ordering::Equal
+        {
+            return None;
+        }
+        // SAFETY: We already know `prefix.len()` bytes of `self` equal `prefix`, so obviously we
+        // can advance by at least that. It's required that the prefix does not contain any NUL bytes, for this to be valid.
+        Some(unsafe { self.advance_unchecked(prefix.len()) })
+    }
+
+    /// If the string starts with `prefix`, ignoring case, return `Some(next)`.
+    #[inline]
+    pub fn strip_case_insensitive_prefix(self, prefix: &[T::Char]) -> Option<Self> {
+        assert!(!prefix.contains(&T::NUL));
+
+        // SAFETY:
+        // - strncasecmp can never read `prefix` out-of-bounds as it's already limited by its length
+        // - strncasecmp will never read `self` out-of-bounds as it respects the NUL terminator
+        if unsafe { T::strncasecmp(self.as_ptr(), prefix.as_ptr().cast::<T::C>(), prefix.len()) }
+            != core::cmp::Ordering::Equal
+        {
+            return None;
+        }
+        // SAFETY: We already know `prefix.len()` bytes of `self` equal `prefix`, so obviously we
+        // can advance by at least that. It's required that the prefix does not contain any NUL bytes, for this to be valid.
+        let (_, output) = unsafe { self.advance_unchecked(prefix.len()) };
+        Some(output)
+    }
+
+    /// Casts a slice of strings to raw pointers, valid because of memory layout compatibility.
+    #[inline]
+    pub fn strs_to_raw(slice: &[Self]) -> &[*const c_char] {
+        // SAFETY: CStr/WStr are guaranteed to have the same memory layout as *const c_char
+        // pointers, which is a superset of the valid bit patterns &[Self] can have.
+        unsafe { core::slice::from_raw_parts(slice.as_ptr().cast::<*const c_char>(), slice.len()) }
+    }
+    /// Casts a slice of optional-strings to raw pointers, valid because of memory layout compatibility.
+    #[inline]
+    pub fn opt_strs_to_raw(opt_slice: &[Option<Self>]) -> &[*const c_char] {
+        // SAFETY: same as in strs_to_raw, except being a "weaker" superset since opt_slice can
+        // have None, i.e. NULL.
+        unsafe {
+            core::slice::from_raw_parts(opt_slice.as_ptr().cast::<*const c_char>(), opt_slice.len())
+        }
+    }
+    // TODO: (unsafe) strs_to_raw_mut, opt_strs_to_raw_mut?
+
+    /// Upgrades a slice of raw pointers into a slice of strings.
+    ///
+    /// # Safety
+    ///
+    /// - for each string `s` in `raw`, it must be safe to call `Self::from_ptr(s)`, i.e. it must
+    ///   be valid and nonnull
+    pub unsafe fn strs_from_raw(raw: &[*const c_char]) -> &[Self] {
+        // SAFETY: layout compatible, and caller guarantees each element in `raw` is valid as a
+        // CStr/WStr
+        unsafe { core::slice::from_raw_parts(raw.as_ptr().cast::<Self>(), raw.len()) }
+    }
+    /// Upgrades a slice of raw pointers into a slice of optional-strings.
+    ///
+    /// # Safety
+    ///
+    /// - for each string `s` in `raw`, it must be safe to call `Self::from_nullable_ptr(s)`, i.e. it must
+    ///   be valid or null
+    pub unsafe fn opt_strs_from_raw(raw: &[*const c_char]) -> &[Option<Self>] {
+        // SAFETY: layout compatible, and caller guarantees each element in `raw` is valid as an
+        // Option<CStr/WStr>
+        unsafe { core::slice::from_raw_parts(raw.as_ptr().cast::<Option<Self>>(), raw.len()) }
     }
 }
 impl<'a> CStr<'a> {
     pub fn to_owned_cstring(self) -> CString {
-        CString::from(unsafe { core::ffi::CStr::from_ptr(self.ptr.as_ptr()) })
+        CString::from(self.to_cstr())
     }
     pub fn borrow(string: &'a CString) -> Self {
         unsafe { Self::from_ptr(string.as_ptr()) }
@@ -287,12 +403,15 @@ impl<'a> CStr<'a> {
     pub fn to_str(self) -> Result<&'a str, Utf8Error> {
         core::str::from_utf8(self.to_bytes())
     }
+    pub fn to_cstr(self) -> &'a core::ffi::CStr {
+        unsafe { core::ffi::CStr::from_ptr(self.ptr.as_ptr()) }
+    }
     pub fn to_string_lossy(self) -> Cow<'a, str> {
         String::from_utf8_lossy(self.to_bytes())
     }
     #[inline]
     pub const unsafe fn from_bytes_with_nul_unchecked(bytes: &'a [u8]) -> Self {
-        Self::from_chars_with_nul_unchecked(bytes)
+        unsafe { Self::from_chars_with_nul_unchecked(bytes) }
     }
     #[inline]
     pub fn from_bytes_with_nul(bytes: &'a [u8]) -> Result<Self, FromCharsWithNulError> {
@@ -301,6 +420,26 @@ impl<'a> CStr<'a> {
     #[inline]
     pub fn from_bytes_until_nul(bytes: &'a [u8]) -> Result<Self, FromCharsUntilNulError> {
         Self::from_chars_until_nul(bytes)
+    }
+
+    pub fn trim_start_whitespace(mut self) -> Self {
+        while let Some((c, next)) = self.split_first()
+            && crate::header::ctype::isspace(c.into()) != 0
+        {
+            self = next;
+        }
+        self
+    }
+}
+
+impl<'a> WStr<'a> {
+    pub fn trim_start_whitespace(mut self) -> Self {
+        while let Some((c, next)) = self.split_first()
+            && crate::header::wctype::iswspace(c) != 0
+        {
+            self = next;
+        }
+        self
     }
 }
 
@@ -316,6 +455,15 @@ impl From<&core::ffi::CStr> for CStr<'_> {
     }
 }
 
+impl<'a> core::fmt::Debug for CStr<'a> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.to_str() {
+            Ok(s) => write!(f, "{:?}", s),
+            Err(_) => write!(f, "{:?}", "[non-utf8 CStr]"),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct FromCharsWithNulError;
 
@@ -323,3 +471,56 @@ pub struct FromCharsWithNulError;
 pub struct FromCharsUntilNulError;
 
 pub use alloc::ffi::CString;
+
+/// Owned variant of CStr, allocated by the global allocator used by Rust (which currently is the
+/// same as malloc/free for relibc).
+#[repr(transparent)]
+pub struct OwnedThinCStr {
+    ptr: NonNull<c_char>,
+}
+impl OwnedThinCStr {
+    #[inline]
+    pub const unsafe fn from_ptr(ptr: *mut c_char) -> Self {
+        Self {
+            ptr: unsafe { NonNull::new_unchecked(ptr) },
+        }
+    }
+    #[inline]
+    pub unsafe fn from_nullable_ptr(ptr: *mut c_char) -> Option<Self> {
+        Some(Self {
+            ptr: NonNull::new(ptr)?,
+        })
+    }
+    #[inline]
+    pub const fn as_cstr(&self) -> CStr<'_> {
+        unsafe { CStr::from_ptr(self.ptr.as_ptr()) }
+    }
+    pub const fn into_ptr(self) -> *mut c_char {
+        let ptr = self.ptr.as_ptr();
+        core::mem::forget(self);
+        ptr
+    }
+}
+impl From<CString> for OwnedThinCStr {
+    fn from(value: CString) -> Self {
+        unsafe { Self::from_ptr(value.into_raw()) }
+    }
+}
+impl From<CStr<'_>> for OwnedThinCStr {
+    fn from(value: CStr<'_>) -> Self {
+        let owned = Box::<[u8]>::from(value.to_bytes());
+        unsafe { Self::from_ptr(Box::into_raw(owned).as_mut_ptr().cast()) }
+    }
+}
+impl Drop for OwnedThinCStr {
+    fn drop(&mut self) {
+        unsafe {
+            // TODO: Getting the length can be ignored if we know it was allocated with malloc and
+            // (len-unaware) free. But the guarantee that the Rust and C allocators are identical
+            // in relibc, must be documented better in that case.
+            let len = CStr::from_ptr(self.ptr.as_ptr()).len();
+            let layout = Layout::array::<u8>(len).unwrap();
+            alloc::alloc::dealloc(self.ptr.as_ptr().cast(), layout);
+        }
+    }
+}

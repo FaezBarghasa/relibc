@@ -28,8 +28,22 @@ impl Barrier {
         }
     }
     pub fn wait(&self) -> WaitResult {
+<<<<<<< HEAD
         let old_gen_id = self.gen_id.load(Ordering::Relaxed);
         let count = self.count.fetch_add(1, Ordering::AcqRel);
+=======
+        let mut guard = self.lock.lock();
+        let gen_id = guard.gen_id;
+
+        guard.count += 1;
+
+        if guard.count == self.original_count.get() {
+            guard.gen_id = guard.gen_id.wrapping_add(1);
+            guard.count = 0;
+            if let Ok(()) = self.cvar.broadcast() {}; // TODO handle error
+
+            drop(guard);
+>>>>>>> upstream/master
 
         if count == self.original_count.get() - 1 {
             self.count.store(0, Ordering::Relaxed);

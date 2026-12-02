@@ -1,85 +1,85 @@
 /// Print to stdout
 #[macro_export]
 macro_rules! print {
-    ($($arg:tt)*) => ({
+    ($($arg:tt)*) => {{
         use core::fmt::Write;
-        let _ = write!($crate::platform::FileWriter::new(1), $($arg)*);
-    });
+        let _ = $crate::platform::FileWriter::new(1).write_fmt(format_args!($($arg)*));
+    }};
 }
 
-/// Print with new line to stdout
+/// Print with new line to stdout.
+/// Deprecated, consider using log::info instead
 #[macro_export]
 macro_rules! println {
-    () => (print!("\n"));
-    ($fmt:expr) => (print!(concat!($fmt, "\n")));
-    ($fmt:expr, $($arg:tt)*) => (print!(concat!($fmt, "\n"), $($arg)*));
+    () => {
+        $crate::print!("\n")
+    };
+    ($($arg:tt)*) => {
+        $crate::print!("{}\n", format_args!($($arg)*))
+    };
 }
 
 /// Print to stderr
 #[macro_export]
 macro_rules! eprint {
-    ($($arg:tt)*) => ({
+    ($($arg:tt)*) => {{
         use core::fmt::Write;
-        let _ = write!($crate::platform::FileWriter::new(2), $($arg)*);
-    });
+        let _ = $crate::platform::FileWriter::new(2).write_fmt(format_args!($($arg)*));
+    }};
 }
 
-/// Print with new line to stderr
+/// Print with new line to stderr.
+/// Deprecated, consider using log::info instead
 #[macro_export]
 macro_rules! eprintln {
-    () => (eprint!("\n"));
-    ($fmt:expr) => (eprint!(concat!($fmt, "\n")));
-    ($fmt:expr, $($arg:tt)*) => (eprint!(concat!($fmt, "\n"), $($arg)*));
+    () => {
+        $crate::eprint!("\n")
+    };
+    ($($arg:tt)*) => {
+        $crate::eprint!("{}\n", format_args!($($arg)*))
+    };
 }
 
-/// Lifted from libstd
+pub const ISSUE_URL: &str = "https://gitlab.redox-os.org/redox-os/relibc/-/issues/";
+
+// Skippable todo!(issue, fmt)
 #[macro_export]
-macro_rules! dbg {
-    // NOTE: We cannot use `concat!` to make a static string as a format argument
-    // of `eprintln!` because `file!` could contain a `{` or
-    // `$val` expression could be a block (`{ .. }`), in which case the `eprintln!`
-    // will be malformed.
-    () => {
-        eprintln!("[{}:{}:{}]", file!(), line!(), column!());
-    };
-    ($val:expr) => {
-        // Use of `match` here is intentional because it affects the lifetimes
-        // of temporaries - https://stackoverflow.com/a/48732525/1063961
-        match $val {
-            tmp => {
-                eprintln!(
-                    "[{}:{}:{}] {} = {:#?}",
-                    file!(),
-                    line!(),
-                    column!(),
-                    stringify!($val),
-                    &tmp
-                );
-                tmp
-            }
+macro_rules! todo_skip {
+    ($issue:expr, $($arg:tt)*) => {
+        if $issue != 0 {
+            log::info!("TODO ({}{}): {}", $crate::macros::ISSUE_URL, $issue, format_args!($($arg)*))
+        } else {
+            log::info!("TODO: {}", format_args!($($arg)*))
         }
     };
-    ($($val:expr),+ $(,)?) => {
-        ($(dbg!($val)),+,)
+}
+
+// Recoverable error todo!(issue, fmt, err)
+#[macro_export]
+macro_rules! todo_error {
+    ($issue:expr, $err:expr, $($arg:tt)*) => {
+        if $issue != 0 {
+            log::error!("TODO ({}{}): {}: {}", $crate::macros::ISSUE_URL, $issue, format_args!($($arg)*), $err)
+        } else {
+            log::error!("TODO: {}: {:?}", format_args!($($arg)*), $err)
+        }
+    };
+}
+
+// Unrecoverable error todo!(issue, fmt)
+#[macro_export]
+macro_rules! todo_panic {
+    ($issue:expr, $($arg:tt)*) => {
+        if $issue != 0 {
+            todo!("{} ({}{})", format_args!($($arg)*), $crate::macros::ISSUE_URL, $issue)
+        } else {
+            todo!("{}", format_args!($($arg)*))
+        }
     };
 }
 
 #[macro_export]
-#[cfg(not(feature = "trace"))]
-macro_rules! trace {
-    ($($arg:tt)*) => {};
-}
-
-#[macro_export]
-#[cfg(feature = "trace")]
-macro_rules! trace {
-    ($($arg:tt)*) => ({
-        eprintln!($($arg)*);
-    });
-}
-
-#[macro_export]
-#[cfg(not(feature = "trace"))]
+#[cfg(feature = "no_trace")]
 macro_rules! trace_expr {
     ($expr:expr, $($arg:tt)*) => {
         $expr
@@ -87,13 +87,11 @@ macro_rules! trace_expr {
 }
 
 #[macro_export]
-#[cfg(feature = "trace")]
+#[cfg(not(feature = "no_trace"))]
 macro_rules! trace_expr {
     ($expr:expr, $($arg:tt)*) => ({
         use $crate::header::errno::STR_ERROR;
         use $crate::platform;
-
-        trace!("{}", format_args!($($arg)*));
 
         let trace_old_errno = platform::ERRNO.get();
         platform::ERRNO.set(0);
@@ -111,84 +109,200 @@ macro_rules! trace_expr {
             "Unknown error"
         };
 
-        trace!("{} = {} ({}, {})", format_args!($($arg)*), ret, trace_errno, trace_strerror);
+        log::trace!("{} = {} ({}, {})", format_args!($($arg)*), ret, trace_errno, trace_strerror);
 
         ret
     });
 }
 
+// log::trace! but functions inside them will
+// not be evaluated or compiled unless enabled
+macro_rules! trace_log {
+    ($($arg:tt)+) => {
+        #[cfg(not(feature = "no_trace"))]
+        {
+            if log::log_enabled!(log::Level::Trace) {
+                log::trace!($($arg)+);
+            }
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! skipws {
+    ($ptr:expr) => {
+        while isspace(unsafe { *$ptr }) != 0 {
+            $ptr = unsafe { $ptr.add(1) };
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! wcsto_impl {
+    ($type:ident, $ws:expr, $endptr:expr, $base:expr) => {{
+        use $crate::c_str::WStr;
+        let mut endptr: Option<&mut *mut wchar_t> = $endptr;
+        let mut ws = $ws;
+        ws = ws.trim_start_whitespace();
+
+        let mut set_endptr = |ws: WStr| {
+            if let Some(ref mut end) = endptr {
+                // This is stupid, but apparently strto* functions want
+                // const input but mut output, yet the man page says
+                // "stores the address of the first invalid character in *endptr"
+                // so obviously it doesn't want us to clone it.
+                **end = ws.as_ptr().cast_mut();
+            }
+        };
+
+        let has_minus = if let Some((sign, rest)) = ws.split_first_char() {
+            match sign {
+                '-' => {
+                    ws = rest;
+                    true
+                }
+                '+' => {
+                    ws = rest;
+                    false
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+
+        let type_is_signed = $type::MIN != 0;
+
+        let mut base = $base;
+
+        if let Some((zero, rest)) = ws.split_first_char()
+            && zero == '0'
+            && (base == 0 || base == 16)
+            && let Some((hex, after)) = rest.split_first_char()
+            && (hex == 'x' || hex == 'X')
+        {
+            ws = after;
+            base = 16;
+        } else if let Some((zero, rest)) = ws.split_first_char()
+            && zero == '0'
+            && base == 0
+        {
+            ws = rest;
+            base = 8;
+        } else if base == 0 {
+            base = 10;
+        } else {
+            match base {
+                2..=36 => {}
+                _ => {
+                    platform::ERRNO.set(EINVAL);
+                    set_endptr(ws);
+                    return 0;
+                }
+            }
+        }
+
+        let mut result: $type = 0;
+        while let Some((first, rest)) = ws.split_first_char()
+            && let Some(digit) = first.to_digit(u32::try_from(base).expect("base within limits"))
+        {
+            let new = result
+                .checked_mul($type::try_from(base).expect("base within limits"))
+                .and_then(|result| {
+                    if has_minus && type_is_signed {
+                        result.checked_sub(
+                            $type::try_from(digit).expect("single digit never overflows"),
+                        )
+                    } else {
+                        result.checked_add(
+                            $type::try_from(digit).expect("single digit never overflows"),
+                        )
+                    }
+                });
+            result = match new {
+                Some(new) => new,
+                None => {
+                    platform::ERRNO.set(ERANGE);
+                    return !0;
+                }
+            };
+
+            ws = rest;
+        }
+        if has_minus && !type_is_signed {
+            result = $type::MAX - result + 1;
+        }
+        set_endptr(ws);
+        result
+    }};
+}
+
+// TODO: this should be replaced by a (type and const-) generic function.
 #[macro_export]
 macro_rules! strto_impl {
+    // this variant is used by inttypes and stdlib
     (
-        $rettype:ty, $signed:expr, $maxval:expr, $minval:expr, $s:ident, $endptr:ident, $base:ident
+        $rettype:ty, $signed:expr, $maxval:expr, $minval:expr, $s:expr, $endptr:expr, $base:ident
     ) => {{
+        use $crate::c_str::CStr;
+
         // ensure these are constants
         const CHECK_SIGN: bool = $signed;
         const MAX_VAL: $rettype = $maxval;
         const MIN_VAL: $rettype = $minval;
 
-        let set_endptr = |idx: isize| {
-            if !$endptr.is_null() {
+        let mut endptr: Option<&mut *mut c_char> = $endptr;
+        let mut s: CStr = $s;
+
+        let mut set_endptr = |s: CStr| {
+            if let Some(ref mut end) = endptr {
                 // This is stupid, but apparently strto* functions want
                 // const input but mut output, yet the man page says
                 // "stores the address of the first invalid character in *endptr"
                 // so obviously it doesn't want us to clone it.
-                *$endptr = $s.offset(idx) as *mut _;
+                **end = s.as_ptr().cast_mut();
             }
         };
 
-        let invalid_input = || {
+        let mut invalid_input = |s| {
             platform::ERRNO.set(EINVAL);
-            set_endptr(0);
+            set_endptr(s);
         };
 
         // only valid bases are 2 through 36
-        if $base != 0 && ($base < 2 || $base > 36) {
-            invalid_input();
+        if $base != 0 && !(2..=36).contains(&$base) {
+            invalid_input(s);
             return 0;
         }
 
-        let mut idx = 0;
-
-        // skip any whitespace at the beginning of the string
-        while ctype::isspace(*$s.offset(idx) as c_int) != 0 {
-            idx += 1;
-        }
+        s = s.trim_start_whitespace();
 
         // check for +/-
-        let positive = match is_positive(*$s.offset(idx)) {
-            Some((pos, i)) => {
-                idx += i;
+        let positive = match parse_sign(s) {
+            Some((pos, next)) => {
+                s = next;
                 pos
             }
             None => {
-                invalid_input();
+                invalid_input(s);
                 return 0;
             }
         };
 
         // convert the string to a number
-        let num_str = $s.offset(idx);
         let res = match $base {
-            0 => detect_base(num_str).and_then(|($base, i)| {
-                idx += i;
-                convert_integer(num_str.offset(i), $base)
-            }),
-            8 => convert_octal(num_str),
-            16 => convert_hex(num_str),
-            _ => convert_integer(num_str, $base),
+            0 => detect_base(s).and_then(|($base, next)| convert_integer(next, $base)),
+            8 => convert_octal(s),
+            16 => convert_hex(s),
+            _ => convert_integer(s, $base),
         };
 
         // check for error parsing octal/hex prefix
         // also check to ensure a number was indeed parsed
-        let (num, i, overflow) = match res {
-            Some(res) => res,
-            None => {
-                invalid_input();
-                return 0;
-            }
+        let Some((num, s, overflow)) = res else {
+            invalid_input(s);
+            return 0;
         };
-        idx += i;
 
         let overflow = if CHECK_SIGN {
             overflow || (num as c_long).is_negative()
@@ -213,7 +327,7 @@ macro_rules! strto_impl {
             }
         };
 
-        set_endptr(idx);
+        set_endptr(s);
 
         num
     }};
@@ -222,118 +336,119 @@ macro_rules! strto_impl {
 #[macro_export]
 macro_rules! strto_float_impl {
     ($type:ident, $s:expr, $endptr:expr) => {{
-        let mut s = $s;
-        let endptr = $endptr;
+        use $crate::c_str::CStr;
+        use $crate::header::locale;
 
-        while ctype::isspace(*s as c_int) != 0 {
-            s = s.offset(1);
-        }
+        let mut s = $s;
+        let mut endptr = $endptr;
+
+        s = s.trim_start_whitespace();
 
         let mut result: $type = 0.0;
         let mut exponent: Option<$type> = None;
         let mut radix = 10;
 
-        let result_sign = match *s as u8 {
-            b'-' => {
-                s = s.offset(1);
-                -1.0
-            }
-            b'+' => {
-                s = s.offset(1);
-                1.0
-            }
-            _ => 1.0,
+        let current_locale = locale::current_locale();
+
+        let result_sign = if let Some(rest) = s.strip_prefix(b"-") {
+            s = rest;
+            -1.0
+        } else if let Some(rest) = s.strip_prefix(b"+") {
+            s = rest;
+            1.0
+        } else {
+            1.0
         };
 
-        let rust_s = CStr::from_ptr(s).to_string_lossy();
-
         // detect NaN, Inf
-        if rust_s.to_lowercase().starts_with("inf") {
+        if let Some(rest) = s.strip_case_insensitive_prefix(b"inf") {
             result = $type::INFINITY;
-            s = s.offset(3);
-        } else if rust_s.to_lowercase().starts_with("nan") {
+            s = rest;
+        } else if let Some(rest) = s.strip_case_insensitive_prefix(b"nan") {
             // we cannot signal negative NaN in LLVM backed languages
             // https://github.com/rust-lang/rust/issues/73328 , https://github.com/rust-lang/rust/issues/81261
             result = $type::NAN;
-            s = s.offset(3);
+            s = rest;
         } else {
-            if *s as u8 == b'0' && *s.offset(1) as u8 == b'x' {
-                s = s.offset(2);
+            if let Some(rest) = s.strip_prefix(b"0x") {
+                s = rest;
                 radix = 16;
             }
 
-            while let Some(digit) = (*s as u8 as char).to_digit(radix) {
+            while let Some((first_char, rest)) = s.split_first_char() && let Some(digit) = first_char.to_digit(radix) {
                 result *= radix as $type;
                 result += digit as $type;
-                s = s.offset(1);
+                s = rest;
             }
 
-            if *s as u8 == b'.' {
-                s = s.offset(1);
+            if let Some(rest) = s.strip_prefix(&current_locale.b_decimal_point) {
+                s = rest;
 
                 let mut i = 1.0;
-                while let Some(digit) = (*s as u8 as char).to_digit(radix) {
+                while let Some((first_char, after)) = s.split_first_char() && let Some(digit) = first_char.to_digit(radix) {
                     i *= radix as $type;
                     result += digit as $type / i;
-                    s = s.offset(1);
+                    s = after;
                 }
             }
 
             let s_before_exponent = s;
 
-            exponent = match (*s as u8, radix) {
-                (b'e' | b'E', 10) | (b'p' | b'P', 16) => {
-                    s = s.offset(1);
+            exponent = if let Some((first, remainder)) = s.split_first() {
+                match (first, radix) {
+                    (b'e' | b'E', 10) | (b'p' | b'P', 16) => {
+                        s = remainder;
 
-                    let is_exponent_positive = match *s as u8 {
-                        b'-' => {
-                            s = s.offset(1);
+                        let is_exponent_positive = if let Some(rest) = s.strip_prefix(b"-") {
+                            s = rest;
                             false
-                        }
-                        b'+' => {
-                            s = s.offset(1);
+                        } else if let Some(rest) = s.strip_prefix(b"+") {
+                            s = rest;
                             true
-                        }
-                        _ => true,
-                    };
-
-                    // Exponent digits are always in base 10.
-                    if (*s as u8 as char).is_digit(10) {
-                        let mut exponent_value = 0;
-
-                        while let Some(digit) = (*s as u8 as char).to_digit(10) {
-                            exponent_value *= 10;
-                            exponent_value += digit;
-                            s = s.offset(1);
-                        }
-
-                        let exponent_base = match radix {
-                            10 => 10u128,
-                            16 => 2u128,
-                            _ => unreachable!(),
+                        } else {
+                            true
                         };
 
-                        if is_exponent_positive {
-                            Some(exponent_base.pow(exponent_value) as $type)
+                        // Exponent digits are always in base 10.
+                        if let Some(first_char) = s.first_char() && first_char.is_digit(10) {
+                            let mut exponent_value = 0;
+
+                            while let Some((first_char, after)) = s.split_first_char() && let Some(digit) = first_char.to_digit(10) {
+                                exponent_value *= 10;
+                                exponent_value += digit;
+                                s = after;
+                            }
+
+                            let exponent_base = match radix {
+                                10 => 10u128,
+                                16 => 2u128,
+                                _ => unreachable!(),
+                            };
+
+                            if is_exponent_positive {
+                                Some(exponent_base.pow(exponent_value) as $type)
+                            } else {
+                                Some(1.0 / (exponent_base.pow(exponent_value) as $type))
+                            }
                         } else {
-                            Some(1.0 / (exponent_base.pow(exponent_value) as $type))
+                            // Exponent had no valid digits after 'e'/'p' and '+'/'-', rollback
+                            s = s_before_exponent;
+                            None
                         }
-                    } else {
-                        // Exponent had no valid digits after 'e'/'p' and '+'/'-', rollback
-                        s = s_before_exponent;
-                        None
                     }
+                    _ => None,
                 }
-                _ => None,
+            } else {
+                None
             };
         }
 
-        if !endptr.is_null() {
+        if let Some(ref mut end) = endptr {
             // This is stupid, but apparently strto* functions want
             // const input but mut output, yet the man page says
             // "stores the address of the first invalid character in *endptr"
             // so obviously it doesn't want us to clone it.
-            *endptr = s as *mut _;
+            **end = s.as_ptr().cast_mut();
         }
 
         if let Some(exponent) = exponent {
@@ -446,10 +561,13 @@ for_primitive_int!(i64);
 for_primitive_int!(i128);
 for_primitive_int!(isize);
 impl LibcTypeEquals<crate::platform::types::c_void, crate::platform::types::c_void> for () {}
+<<<<<<< HEAD
 #[cfg(feature = "check_against_libc_crate")]
 impl LibcTypeEquals<__libc_only_for_layout_checks::c_void, crate::platform::types::c_void> for () {}
 #[cfg(feature = "check_against_libc_crate")]
 impl LibcTypeEquals<crate::platform::types::c_void, __libc_only_for_layout_checks::c_void> for () {}
+=======
+>>>>>>> upstream/master
 
 //impl LibcTypeEquals<__libc_only_for_layout_checks::c_void>
 
@@ -486,6 +604,7 @@ macro_rules! CheckVsLibcCrate {
             const _: () = {
                 fn ensure_ty<A, B>(a: A, b: B) where (): $crate::macros::LibcTypeEquals::<A, B> {}
                 fn for_libc(a: $name, b: __libc_only_for_layout_checks::$name) {
+                    #[allow(clippy::diverging_sub_expression)]
                     let a: $type = panic!("never called");
                     ensure_ty(a, b.$field);
                 }
