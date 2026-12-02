@@ -162,11 +162,6 @@ pub unsafe extern "C" fn relibc_start_v1(
     unsafe { relibc_verify_host() };
 
     #[cfg(target_os = "redox")]
-    unsafe {
-        redox_rt::start::init_cpuid_features();
-    }
-
-    #[cfg(target_os = "redox")]
     let thr_fd = redox_rt::proc::FdGuard::new(
         unsafe {
             crate::platform::get_auxv_raw(sp.auxv().cast(), redox_rt::auxv_defs::AT_REDOX_THR_FD)
@@ -237,9 +232,14 @@ pub unsafe extern "C" fn relibc_start_v1(
         unsafe { platform::environ = platform::OUR_ENVIRON.unsafe_mut().as_mut_ptr() };
     }
 
-    let auxvs = get_auxvs(sp.auxv().cast());
-    crate::platform::AUXVS.unsafe_set(Some(auxvs.clone()));
-    crate::platform::init(auxvs);
+    let auxvs = unsafe { get_auxvs(sp.auxv().cast()) };
+    if !is_dynamically_linked {
+        unsafe { crate::platform::init(auxvs) };
+        init_array();
+        if unsafe { crate::platform::logger::init().is_err() } {
+            log::error!("Logger has already been initialised");
+        }
+    }
 
     // (It would technically have been equally valid to just allow the option to be set to "1".)
     if let Some(opt) = envp

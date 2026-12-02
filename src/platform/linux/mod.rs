@@ -138,20 +138,26 @@ impl Pal for Sys {
         e_raw(unsafe { syscall!(DUP3, fildes, fildes2, 0) }).map(|f| f as c_int)
     }
 
-    fn dup3(fildes: c_int, fildes2: c_int, flags: c_int) -> Result<c_int> {
-        e_raw(unsafe { syscall!(DUP3, fildes, fildes2, flags) }).map(|f| f as c_int)
-    }
-
     unsafe fn execve(path: CStr, argv: *const *mut c_char, envp: *const *mut c_char) -> Result<()> {
         e_raw(syscall!(EXECVE, path.as_ptr(), argv, envp))?;
         unreachable!()
     }
     unsafe fn fexecve(
-        _fildes: c_int,
-        _argv: *const *mut c_char,
-        _envp: *const *mut c_char,
+        fildes: c_int,
+        argv: *const *mut c_char,
+        envp: *const *mut c_char,
     ) -> Result<()> {
-        Err(Error::new(c::ENOSYS))
+        let empty = b"\0";
+        let empty_ptr = empty.as_ptr().cast::<c_char>();
+        e_raw(syscall!(
+            EXECVEAT,
+            fildes,
+            empty_ptr,
+            argv,
+            envp,
+            AT_EMPTY_PATH
+        ))?;
+        unreachable!()
     }
 
     fn exit(status: c_int) -> ! {

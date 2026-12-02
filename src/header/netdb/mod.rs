@@ -411,9 +411,25 @@ pub unsafe extern "C" fn gethostbyname2(name: *const c_char, af: c_int) -> *mut 
     }
 }
 
-pub unsafe extern "C" fn getnetbyaddr(_net: u32, _net_type: c_int) -> *mut netent {
-    platform::ERRNO.set(ENOSYS);
-    core::ptr::null_mut()
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endhostent.html>.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gethostent() -> *mut hostent {
+    HOST_STATE
+        .lock()
+        .gethostent()
+        .unwrap_or(core::ptr::null_mut())
+}
+
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endnetent.html>.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn getnetbyaddr(net: u32, net_type: c_int) -> *mut netent {
+    match NET_STATE.lock().getnetbyaddr(net, net_type) {
+        Some(n) => n,
+        None => {
+            crate::platform::ERRNO.set(ENOENT);
+            core::ptr::null_mut()
+        }
+    }
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/endnetent.html>.
