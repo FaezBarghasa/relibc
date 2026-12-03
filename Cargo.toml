@@ -140,6 +140,7 @@ redox_event = { git = "https://gitlab.redox-os.org/redox-os/event.git", default-
 [features]
 default = []
 trace = []
+no_trace = []
 check_against_libc_crate = ["__libc_only_for_layout_checks"]
 math_libm = []
 # for very verbose activity beyond trace level

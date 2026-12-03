@@ -1,7 +1,7 @@
 //! Startup code.
 
 use alloc::{boxed::Box, vec::Vec};
-use core::{intrinsics, marker::PhantomData, ptr};
+use core::{marker::PhantomData, ptr};
 
 use crate::{
     c_str::CStr,

@@ -18,11 +18,9 @@ use crate::{
     c_str::CStr,
     error::{Errno, ResultExt},
     header::{
-        bits_sigset_t::sigset_t,
         crypt::{crypt_data, crypt_r},
         errno::{self, ENAMETOOLONG},
         fcntl, limits,
-        signal::{sigprocmask, sigsuspend},
         stdlib, sys_ioctl, sys_resource,
         sys_select::timeval,
         sys_time, sys_utsname, termios,
@@ -51,9 +49,8 @@ pub use crate::header::stdio::ctermid;
 pub use crate::header::stdio::cuserid;
 
 use super::{
-    errno::{E2BIG, EIO, EINVAL, ENOMEM},
+    errno::{E2BIG, EINVAL, ENOMEM},
     stdio::snprintf,
-    sys_random,
 };
 
 mod alarm;
@@ -305,7 +302,7 @@ pub extern "C" fn dup3(fildes: c_int, fildes2: c_int, flag: c_int) -> c_int {
 // The `encrypt()` function was marked obsolescent in the Open Group Base Specifications Issue 8.
 //#[deprecated]
 // #[unsafe(no_mangle)]
-pub extern "C" fn encrypt(_block: [c_char; 64], _edflag: c_int) {
+pub extern "C" fn encrypt(_block: *mut c_char, _edflag: c_int) {
     platform::ERRNO.set(errno::ENOSYS);
 }
 
@@ -880,7 +877,7 @@ pub extern "C" fn lseek(fildes: c_int, offset: off_t, whence: c_int) -> off_t {
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/nice.html>.
 #[unsafe(no_mangle)]
 pub extern "C" fn nice(incr: c_int) -> c_int {
-    let mut prio = Sys::getpriority(sys_resource::PRIO_PROCESS, 0);
+    let prio = Sys::getpriority(sys_resource::PRIO_PROCESS, 0);
     if let Err(Errno(e)) = prio {
         platform::ERRNO.set(e);
         return -1;

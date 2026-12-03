@@ -2,7 +2,7 @@
 //!
 //! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/stdlib.h.html>.
 
-use core::{convert::TryFrom, intrinsics, iter, mem, ptr, slice};
+use core::{convert::TryFrom, iter, mem, ptr, slice};
 use rand::{
     RngExt, SeedableRng,
     distr::{Alphanumeric, Distribution, Uniform},

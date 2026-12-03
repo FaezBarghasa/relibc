@@ -177,7 +177,7 @@ pub mod sys_timeb;
 #[cfg(target_arch = "aarch64")]
 pub mod arch_aarch64_user;
 
-#[cfg(any(target_arch = "arm", target_arch = "armv7"))]
+#[cfg(target_arch = "arm")]
 #[path = "arch_arm_user/mod.rs"]
 pub mod arch_arm_user;
 

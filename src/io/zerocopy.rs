@@ -1,6 +1,5 @@
-use crate::io::{self, Error, ErrorKind, Read, Seek, SeekFrom, Write, DEFAULT_BUF_SIZE};
+use crate::io::{self, Error, ErrorKind, Read, Write, DEFAULT_BUF_SIZE};
 use alloc::{boxed::Box, vec::Vec};
-use core::cmp;
 
 pub struct ZeroCopyBufReader<R> {
     inner: R,

@@ -3,10 +3,6 @@ use core::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use crate::{
-    header::pthread::{RlctCond, RlctMutex},
-    sync::Mutex,
-};
 
 pub struct Barrier {
     original_count: NonZeroU32,

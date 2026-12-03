@@ -2,7 +2,7 @@
 
 use crate::{
     c_str::{CStr, CString},
-    error::{Errno, ResultExt},
+    error::Errno,
     platform::{Pal, Sys, types::*},
 };
 use alloc::format;

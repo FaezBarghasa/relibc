@@ -11,8 +11,6 @@
 //! $$\text{WaitAny} = \bigvee_{i=1}^N S(H_i), \quad \text{WaitAll} = \bigwedge_{i=1}^N S(H_i)$$
 
 use core::sync::atomic::{AtomicU32, AtomicI32, Ordering};
-use alloc::vec::Vec;
-use spin::Mutex;
 
 /// NT Object Primitive Type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

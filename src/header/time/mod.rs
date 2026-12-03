@@ -10,7 +10,6 @@ use crate::{
     error::{Errno, ResultExt},
     header::{
         errno::{EFAULT, EINVAL, ENOMEM, ENOSYS, EOVERFLOW, ETIMEDOUT},
-        fcntl::O_RDONLY,
         signal::sigevent,
         stdlib,
         time::posix_tz::PosixTz,
@@ -27,7 +26,7 @@ use crate::{
     sync::{Mutex, MutexGuard},
 };
 
-use alloc::{boxed::Box, collections::BTreeSet, string::String, vec::Vec};
+use alloc::collections::BTreeSet;
 use chrono::{
     DateTime, Datelike, NaiveDate, NaiveDateTime, Offset, TimeZone, Timelike, Utc,
     offset::MappedLocalTime,

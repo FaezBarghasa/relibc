@@ -11,7 +11,7 @@
 //! Replaces legacy worker thread pools with $\mathcal{O}(1)$ kernel ring submissions.
 
 use alloc::collections::VecDeque;
-use core::sync::atomic::{AtomicU64, AtomicI32, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 
 /// POSIX AIO Operation Type.
