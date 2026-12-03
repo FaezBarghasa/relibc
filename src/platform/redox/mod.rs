@@ -256,6 +256,21 @@ impl Pal for Sys {
         Ok(r? as c_int)
     }
 
+    fn dup3(fd1: c_int, fd2: c_int, flags: c_int) -> Result<c_int> {
+        if fd1 == fd2 {
+            return Err(Errno(crate::header::errno::EINVAL));
+        }
+        let r = Self::dup2(fd1, fd2)?;
+        if (flags & crate::header::fcntl::O_CLOEXEC) != 0 {
+            let _ = Self::fcntl(
+                r,
+                crate::header::fcntl::F_SETFD,
+                crate::header::fcntl::FD_CLOEXEC as c_ulonglong,
+            );
+        }
+        Ok(r)
+    }
+
     fn exit(status: c_int) -> ! {
         redox_rt::sys::posix_exit(status)
     }

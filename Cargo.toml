@@ -83,7 +83,7 @@ redox_syscall = "0.10"
 cc = "1"
 
 [dependencies]
-zerocopy = { version = "0.7.35", default-features = false, features = ["derive"] }
+zerocopy = { version = "0.8.55", default-features = false, features = ["derive"] }
 bitflags = "2"
 arrayvec = { version = "0.7.6", default-features = false }
 log = "0.4"
@@ -130,12 +130,13 @@ features = ["c_api"]
 sc = "0.2.7"
 
 [target.'cfg(target_os = "redox")'.dependencies]
-redox_syscall = "0.5.13"
-redox-rt = { path = "redox-rt", features = ["proc"] }
-redox-path = "0.3"
-redox_event = { git = "https://gitlab.redox-os.org/redox-os/event.git", default-features = false, features = [
-    "redox_syscall",
-] }
+redox_syscall.workspace = true
+redox-rt = { path = "redox-rt" }
+redox-path.workspace = true
+redox_event = { version = "0.5.1", default-features = false, features = ["redox_syscall"] }
+ioslice.workspace = true
+redox-ioctl = { path = "redox-ioctl" }
+redox_protocols.workspace = true
 
 [features]
 default = []

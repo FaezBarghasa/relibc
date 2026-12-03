@@ -567,6 +567,7 @@ pub unsafe extern "C" fn getentropy(buffer: *mut c_void, length: size_t) -> c_in
         platform::ERRNO.set(crate::header::errno::EIO);
         return -1;
     }
+    #[allow(unused_mut)]
     let mut flags = 0;
     #[cfg(target_os = "linux")]
     {

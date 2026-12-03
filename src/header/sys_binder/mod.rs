@@ -7,15 +7,15 @@ use crate::{
 };
 use alloc::format;
 use alloc::vec::Vec;
-use zerocopy::{AsBytes, FromBytes, FromZeroes};
+use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes};
 
-#[derive(AsBytes, FromBytes, FromZeroes, Clone, Copy, Debug)]
+#[derive(IntoBytes, FromBytes, Immutable, Clone, Copy, Debug)]
 #[repr(C)]
 pub struct BinderTarget {
     pub val: u64,
 }
 
-#[derive(AsBytes, FromBytes, FromZeroes, Clone, Copy, Debug)]
+#[derive(IntoBytes, FromBytes, Immutable, Clone, Copy, Debug)]
 #[repr(C)]
 pub struct BinderTransactionData {
     pub target: BinderTarget,
@@ -30,7 +30,7 @@ pub struct BinderTransactionData {
     pub offsets_buffer: u64,
 }
 
-#[derive(AsBytes, FromBytes, FromZeroes, Clone, Copy, Debug)]
+#[derive(IntoBytes, FromBytes, Immutable, Clone, Copy, Debug)]
 #[repr(C)]
 pub struct BinderWriteRead {
     pub write_size: u64,
@@ -79,7 +79,7 @@ impl BinderSchemeMapper {
             return None;
         }
         let mut data = BinderTransactionData::new_zeroed();
-        data.as_bytes_mut().copy_from_slice(&buf[..core::mem::size_of::<BinderTransactionData>()]);
+        data.as_mut_bytes().copy_from_slice(&buf[..core::mem::size_of::<BinderTransactionData>()]);
         Some(data)
     }
 

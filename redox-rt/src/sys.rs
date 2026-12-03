@@ -576,7 +576,14 @@ pub fn posix_exit(status: i32) -> ! {
         }
     }
     let _ = syscall::write(1, b"redox-rt: ProcCall::Exit FAILED, abort()ing!\n");
-    core::intrinsics::abort();
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("ud2", options(noreturn));
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    loop {
+        core::hint::spin_loop();
+    }
 }
 pub fn posix_getpgid(pid: usize) -> Result<usize> {
     this_proc_call(
