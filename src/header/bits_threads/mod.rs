@@ -13,8 +13,8 @@ pub type pthread_key_t = c_ulong;
 /// Used for mutexes.
 #[repr(C)]
 pub union pthread_mutex_t {
-    __relibc_internal_size: [c_uchar; 12],
-    __relibc_internal_align: c_int,
+    __relibc_internal_size: [c_uchar; 32],
+    __relibc_internal_align: c_ulong,
 }
 /// Used for condition variables.
 #[repr(C)]

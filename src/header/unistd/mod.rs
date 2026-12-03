@@ -136,7 +136,7 @@ pub const _CS_POSIX_V7_LPBIG_OFFBIG_LINTFLAGS: c_int = 1147;
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/fork.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _Fork() -> pid_t {
-    Sys::fork().or_minus_one_errno()
+    unsafe { Sys::fork() }.or_minus_one_errno()
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/_Exit.html>.
@@ -575,10 +575,12 @@ pub unsafe extern "C" fn getentropy(buffer: *mut c_void, length: size_t) -> c_in
     {
         flags |= crate::header::sys_random::GRND_RANDOM;
     }
-    let res = Sys::getrandom(
-        slice::from_raw_parts_mut(buffer.cast::<u8>(), length),
-        flags
-    );
+    let res = unsafe {
+        Sys::getrandom(
+            slice::from_raw_parts_mut(buffer.cast::<u8>(), length),
+            flags,
+        )
+    };
     match res {
         Ok(_) => 0,
         Err(_) => -1,

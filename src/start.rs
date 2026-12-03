@@ -106,7 +106,7 @@ fn copy_string_array(array_with_nul: &[Option<CStr>]) -> Vec<*mut c_char> {
 #[unsafe(no_mangle)]
 pub unsafe fn relibc_verify_host() {
     if !Sys::verify() {
-        intrinsics::abort();
+        unsafe { crate::header::stdlib::abort() };
     }
 }
 #[unsafe(link_section = ".init_array")]

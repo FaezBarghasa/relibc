@@ -107,5 +107,8 @@ pub unsafe fn alloc_usable_size(ptr: *mut c_void) -> size_t {
     if ptr.is_null() {
         return 0;
     }
-    unsafe { (*ALLOCATOR.get()).lock().usable_size(ptr.cast()) }
+    unsafe extern "C" {
+        fn dlmalloc_usable_size(mem: *const c_void) -> size_t;
+    }
+    unsafe { dlmalloc_usable_size(ptr) }
 }

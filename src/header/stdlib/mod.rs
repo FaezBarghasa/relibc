@@ -116,7 +116,14 @@ pub unsafe extern "C" fn a64l(s: *const c_char) -> c_long {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn abort() -> ! {
     log::error!("Abort");
-    intrinsics::abort();
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("ud2", options(noreturn));
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    loop {
+        core::hint::spin_loop();
+    }
 }
 
 #[cfg(not(target_pointer_width = "64"))]

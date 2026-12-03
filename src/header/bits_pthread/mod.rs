@@ -34,7 +34,7 @@ pub union pthread_rwlock_t {
 /// Used to identify a barrier.
 #[repr(C)]
 pub union pthread_barrier_t {
-    __relibc_internal_size: [c_uchar; 24],
+    __relibc_internal_size: [c_uchar; 12],
     __relibc_internal_align: c_int,
 }
 /// Used to define a barrier attributes object.
