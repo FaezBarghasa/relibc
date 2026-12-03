@@ -47,8 +47,7 @@ pub type OsSpecific = redox_rt::signal::RtSigarea;
 #[repr(C)]
 // FIXME: Only return &Tcb, and use interior mutability, since it contains the Pthread struct
 pub struct Tcb {
-    pub generic: GenericTcb<OsSpecific, ()>,
-    pub tls_len: usize,
+    pub generic: GenericTcb<OsSpecific>,
     /// Pointer to a list of initial TLS data
     pub masters_ptr: *mut Master,
     /// Size of the masters list in bytes (multiple of `mem::size_of::<Master>()`)
@@ -88,14 +87,11 @@ impl Tcb {
             Self {
                 generic: GenericTcb {
                     tls_end: tls.as_mut_ptr().add(tls.len()),
+                    tls_len: tls.len(),
                     tcb_ptr: tcb_ptr.cast(),
                     tcb_len: tcb_page.len(),
-                    dtv: ptr::null_mut(),
-                    dtv_len: 0,
                     os_specific: OsSpecific::default(),
-                    platform_specific: (),
                 },
-                tls_len: tls.len(),
                 masters_ptr: ptr::null_mut(),
                 masters_len: 0,
                 num_copied_masters: 0,
@@ -122,7 +118,7 @@ impl Tcb {
 
     /// Get the current TCB
     pub unsafe fn current() -> Option<&'static mut Self> {
-        unsafe { Some(&mut *GenericTcb::<OsSpecific, ()>::current_ptr()?.cast()) }
+        unsafe { Some(&mut *GenericTcb::<OsSpecific>::current_ptr()?.cast()) }
     }
 
     /// A slice for all of the TLS data
@@ -219,7 +215,7 @@ impl Tcb {
     ) {
         unsafe {
             Self::os_arch_activate(
-                &self.generic,
+                &self.os_specific,
                 self.tls_end as usize,
                 self.tls_len,
                 #[cfg(target_os = "redox")]
@@ -348,7 +344,7 @@ impl Tcb {
 
     /// OS and architecture specific code to activate TLS - Linux x86_64
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    unsafe fn os_arch_activate(_tcb: &GenericTcb<OsSpecific, ()>, tls_end: usize, _tls_len: usize) {
+    unsafe fn os_arch_activate(_os: &(), tls_end: usize, _tls_len: usize) {
         const ARCH_SET_FS: usize = 0x1002;
         unsafe {
             syscall!(ARCH_PRCTL, ARCH_SET_FS, tls_end);
@@ -370,21 +366,22 @@ impl Tcb {
 
     #[cfg(target_os = "redox")]
     unsafe fn os_arch_activate(
-        tcb: &GenericTcb<OsSpecific, ()>,
+        os: &OsSpecific,
         tls_end: usize,
         tls_len: usize,
         thr_fd: Option<redox_rt::proc::FdGuardUpper>,
     ) {
         unsafe {
-            tcb.os_specific.thr_fd.get().write(Some(thr_fd));
-            let rt_tcb = &*(tcb as *const GenericTcb<OsSpecific, ()> as *const redox_rt::Tcb);
-            redox_rt::tcb_activate(rt_tcb)
+            if let Some(thr_fd) = thr_fd {
+                os.thr_fd.get().write(Some(thr_fd));
+            }
+            redox_rt::tcb_activate(os, tls_end, tls_len)
         }
     }
 }
 
 impl Deref for Tcb {
-    type Target = GenericTcb<OsSpecific, ()>;
+    type Target = GenericTcb<OsSpecific>;
 
     fn deref(&self) -> &Self::Target {
         &self.generic

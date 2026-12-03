@@ -6,19 +6,26 @@ use core::{
 
 use ioslice::IoSlice;
 use syscall::{
-    error::{self, Error, Result, EINTR},
-    CallFlags, TimeSpec, EINVAL, ERESTART,
+    Call, CallFlags, EINVAL, ERESTART, FileTableVerb, StdFsCallKind, TimeSpec,
+    data::StdFsCallMeta,
+    error::{self, EAGAIN, EBADF, EEXIST, EINTR, EMFILE, ENODEV, ESRCH, Error, Result},
 };
 
 pub use redox_path::RedoxPath;
 
 use crate::{
+    DYNAMIC_PROC_INFO, DynamicProcInfo, RtTcb, Tcb,
     arch::manually_enter_trampoline,
     current_filetable,
     proc::{FdGuard, FdGuardUpper},
     read_proc_meta,
     signal::tmp_disable_signals,
-    DynamicProcInfo, RtTcb, Tcb, DYNAMIC_PROC_INFO,
+    sync::Mutex,
+};
+use alloc::{collections::btree_set::BTreeSet, vec::Vec};
+use redox_protocols::protocol::{
+    F_DUPFD_CLOEXEC, NsDup, O_CLOEXEC, ProcCall, ProcKillTarget, Rlimit, RtSigInfo, ThreadCall,
+    WaitFlags,
 };
 
 #[inline]
@@ -29,14 +36,14 @@ fn wrapper<T>(restart: bool, erestart: bool, mut f: impl FnMut() -> Result<T>) -
         let res = f();
         let code = if erestart { ERESTART } else { EINTR };
 
-        if let Err(err) = res {
-            if err == Error::new(code) {
-                unsafe {
-                    manually_enter_trampoline();
-                }
-                if restart && unsafe { (*rt_sigarea.arch.get()).last_sig_was_restart } {
-                    continue;
-                }
+        if let Err(err) = res
+            && err == Error::new(code)
+        {
+            unsafe {
+                manually_enter_trampoline();
+            }
+            if restart && unsafe { (*rt_sigarea.arch.get()).last_sig_was_restart } {
+                continue;
             }
         }
 

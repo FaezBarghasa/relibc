@@ -1,29 +1,17 @@
 #![no_std]
 #![allow(internal_features)]
-#![feature(
-    asm_const,
-    core_intrinsics,
-    int_roundings,
-    slice_ptr_get,
-    sync_unsafe_cell,
-    x86_amx_intrinsics
-)]
+#![deny(unsafe_op_in_unsafe_fn)]
+#![feature(core_intrinsics, int_roundings, slice_ptr_get, sync_unsafe_cell)]
 #![forbid(unreachable_patterns)]
 
-use core::{
-    cell::UnsafeCell,
-    mem::{size_of, MaybeUninit},
-    ptr,
-};
+use core::cell::UnsafeCell;
 
-use c_rt::ExpectTlsFree;
 use generic_rt::GenericTcb;
+use redox_protocols::protocol::ProcMeta;
 use syscall::Sigcontrol;
 
 use self::{
     proc::{FdGuard, FdGuardUpper, STATIC_PROC_INFO},
-    protocol::ProcMeta,
-    start::Stack,
     sync::Mutex,
     sys::FdTbl,
 };
@@ -41,28 +29,22 @@ macro_rules! asmfunction(
         ", stringify!($name), ":
         ", $($asmstmt, "\n",)* "
             .size ", stringify!($name), ", . - ", stringify!($name), "
-        "), $($($decl = $(sym $symname)?$(const $constval)?),*)?);
+        "), $($decl = $(sym $symname)?$(const $constval)?),*);
 
-        extern "C" {
+        unsafe extern "C" {
             pub fn $name($($(_: $arg),*)?) $(-> $ret)?;
         }
     }
 );
 
 pub mod arch;
-pub mod c_rt;
 pub mod proc;
 
 // TODO: Replace auxvs with a non-stack-based interface, but keep getauxval for compatibility
 #[path = "../../src/platform/auxv_defs.rs"]
 pub mod auxv_defs;
 
-// Local Redox-specific auxv constants (unconditionally compiled)
-mod auxv_constants;
-
-pub mod protocol;
 pub mod signal;
-pub mod start;
 pub mod sync;
 pub mod sys;
 pub mod thread;
@@ -75,38 +57,14 @@ pub struct RtTcb {
 }
 impl RtTcb {
     pub fn current() -> &'static Self {
-        unsafe {
-            &generic_rt::GenericTcb::<Self, arch::TcbExtension>::current()
-                .unwrap()
-                .os_specific
-        }
+        unsafe { &Tcb::current().unwrap().os_specific }
     }
     pub fn thread_fd(&self) -> &FdGuardUpper {
         unsafe { (&*self.thr_fd.get()).as_ref().unwrap() }
     }
 }
 
-pub type Tcb = GenericTcb<RtTcb, arch::TcbExtension>;
-
-pub fn new_tcb(stack: Stack) -> Tcb {
-    Tcb {
-        tcb_ptr: ptr::null_mut(),
-        tcb_len: 0,
-        tls_end: ptr::null_mut(),
-        dtv: ptr::null_mut(),
-        dtv_len: 0,
-        os_specific: Default::default(),
-        platform_specific: arch::TcbExtension {
-            self_ptr: ptr::null_mut(),
-            stack_base: stack.base,
-            stack_size: stack.len,
-            tls_dtv: ptr::null_mut(),
-            tls_dtv_len: 0,
-            tls_static_base: ptr::null_mut(),
-            my_thread_local: 0,
-        },
-    }
-}
+pub type Tcb = GenericTcb<RtTcb>;
 
 // TODO: Remove this by keeping the TCB initialized during exec
 // and informing ld.so through some other way.
@@ -116,10 +74,13 @@ pub static TLS_ACTIVATED: core::sync::atomic::AtomicBool =
 /// OS and architecture specific code to activate TLS - Redox aarch64
 #[allow(unsafe_op_in_unsafe_fn)]
 #[cfg(target_arch = "aarch64")]
-pub unsafe fn tcb_activate(tcb: &Tcb) {
+pub unsafe fn tcb_activate(_tcb: &RtTcb, tls_end: usize, tls_len: usize) {
+    // Uses ABI page
+    let abi_ptr = tls_end - tls_len - 16;
+    core::ptr::write(abi_ptr as *mut usize, tls_end);
     core::arch::asm!(
         "msr tpidr_el0, {}",
-        in(reg) tcb,
+        in(reg) abi_ptr,
     );
     TLS_ACTIVATED.store(true, core::sync::atomic::Ordering::Relaxed);
 }
@@ -127,18 +88,15 @@ pub unsafe fn tcb_activate(tcb: &Tcb) {
 /// OS and architecture specific code to activate TLS - Redox x86
 #[allow(unsafe_op_in_unsafe_fn)]
 #[cfg(target_arch = "x86")]
-pub unsafe fn tcb_activate(tcb: &Tcb) {
+pub unsafe fn tcb_activate(tcb: &RtTcb, tls_end: usize, _tls_len: usize) {
     let mut env = syscall::EnvRegisters::default();
 
-    let file = tcb
-        .os_specific
-        .thread_fd()
-        .dup(b"regs/env")
-        .expect_notls("failed to open handle for process registers");
+    let file_fd = crate::sys::dup_into_upper_raw(tcb.thread_fd().as_raw_fd(), b"regs/env")
+        .expect("failed to open handle for process registers");
 
     syscall::read(file_fd, &mut env).expect("failed to read gsbase");
 
-    env.gsbase = tcb.tls_end as u32;
+    env.gsbase = tls_end as u32;
 
     syscall::write(file_fd, &env).expect("failed to write gsbase");
 
@@ -150,18 +108,15 @@ pub unsafe fn tcb_activate(tcb: &Tcb) {
 /// OS and architecture specific code to activate TLS - Redox x86_64
 #[allow(unsafe_op_in_unsafe_fn)]
 #[cfg(target_arch = "x86_64")]
-pub unsafe fn tcb_activate(tcb: &Tcb) {
+pub unsafe fn tcb_activate(tcb: &RtTcb, tls_end_and_tcb_start: usize, _tls_len: usize) {
     let mut env = syscall::EnvRegisters::default();
 
-    let file = tcb
-        .os_specific
-        .thread_fd()
-        .dup(b"regs/env")
-        .expect_notls("failed to open handle for process registers");
+    let file_fd = crate::sys::dup_into_upper_raw(tcb.thread_fd().as_raw_fd(), b"regs/env")
+        .expect("failed to open handle for process registers");
 
     syscall::read(file_fd, &mut env).expect("failed to read fsbase");
 
-    env.fsbase = tcb as *const Tcb as u64;
+    env.fsbase = tls_end_and_tcb_start as u64;
 
     syscall::write(file_fd, &env).expect("failed to write fsbase");
 
@@ -173,10 +128,15 @@ pub unsafe fn tcb_activate(tcb: &Tcb) {
 /// OS and architecture specific code to activate TLS - Redox riscv64
 #[allow(unsafe_op_in_unsafe_fn)]
 #[cfg(target_arch = "riscv64")]
-pub unsafe fn tcb_activate(tcb: &Tcb) {
+pub unsafe fn tcb_activate(_tcb: &RtTcb, tls_end: usize, tls_len: usize) {
+    // tp points to static tls block
+    // FIXME limited to a single initial master
+    let tls_start = tls_end - tls_len;
+    let abi_ptr = tls_start - 8;
+    core::ptr::write(abi_ptr as *mut usize, tls_end);
     core::arch::asm!(
         "mv tp, {}",
-        in(reg) tcb,
+        in(reg) tls_start
     );
     TLS_ACTIVATED.store(true, core::sync::atomic::Ordering::Relaxed);
 }
@@ -222,8 +182,20 @@ pub unsafe fn initialize_freestanding(this_thr_fd: FdGuardUpper) -> &'static FdG
     // Make sure to use ptr::write to prevent dropping the existing FdGuard
     page.os_specific.thr_fd.get().write(Some(this_thr_fd));
 
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64")))]
     unsafe {
-        tcb_activate(page);
+        let tcb_addr = page as *mut Tcb as usize;
+        tcb_activate(&page.os_specific, tcb_addr, 0)
+    }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        let abi_ptr = core::ptr::addr_of_mut!(page.tcb_ptr);
+        core::arch::asm!("msr tpidr_el0, {}", in(reg) abi_ptr);
+    }
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        let abi_ptr = core::ptr::addr_of_mut!(page.tcb_ptr) as usize;
+        core::arch::asm!("mv tp, {}", in(reg) (abi_ptr + 8));
     }
     TLS_ACTIVATED.store(true, core::sync::atomic::Ordering::Relaxed);
 

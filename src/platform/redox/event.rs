@@ -84,25 +84,12 @@ pub unsafe extern "C" fn redox_event_queue_get_events_v1(
     _timeout: *const timespec,
     _sigset: *const sigset_t,
 ) -> RawResult {
-    Error::mux((|| -> Result<usize> {
-        if flags != 0 || buf_count == 0 {
-            return Err(Error::new(EINVAL));
-        }
-        let mut event = syscall::Event::default();
-        let res = syscall::read(queue, &mut event)?;
-        assert_eq!(
-            res,
-            size_of::<syscall::Event>(),
-            "EOF not yet defined for event queue reads"
-        );
-        buf.write(event::raw::RawEventV1 {
-            fd: event.id,
-            flags: event::raw::EventFlags::from_bits_truncate(event.flags.bits() as _).bits(),
-            user_data: event.data,
-        });
-
-        Ok(1)
-    })())
+    Error::mux(queue_get_events(
+        queue,
+        unsafe { Out::nonnull(buf) },
+        buf_count,
+        flags,
+    ))
 }
 
 #[unsafe(no_mangle)]
@@ -112,26 +99,7 @@ pub unsafe extern "C" fn redox_event_queue_ctl_v1(
     flags: u32,
     user_data: usize,
 ) -> RawResult {
-    Error::mux((|| -> Result<usize> {
-        let res = syscall::write(
-            queue,
-            &syscall::Event {
-                id: fd,
-                flags: syscall::EventFlags::from_bits_truncate(
-                    event::raw::EventFlags::from_bits(flags)
-                        .ok_or(Error::new(EINVAL))?
-                        .bits() as _
-                ),
-                data: user_data,
-            },
-        )?;
-        assert_eq!(
-            res,
-            size_of::<syscall::Event>(),
-            "EOF not yet defined for event queue writes"
-        );
-        Ok(0)
-    })())
+    Error::mux(queue_ctl(queue, fd, flags, user_data))
 }
 
 #[unsafe(no_mangle)]

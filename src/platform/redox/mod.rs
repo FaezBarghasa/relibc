@@ -245,30 +245,15 @@ impl Pal for Sys {
     }
 
     fn close(fd: c_int) -> Result<()> {
-        if crate::header::sys_sync::ntsync_close(fd) {
-            return Ok(());
-        }
-        syscall::close(fd as usize)?;
-        Ok(())
-    }
-
-    fn dup(fd: c_int) -> Result<c_int> {
-        Ok(syscall::dup(fd as usize, &[])? as c_int)
+        let r = redox_rt::sys::close(fd as usize).map(|_| ());
+        trace_log!("close({fd}) = {:?}", r);
+        r.map_err(Errno::from)
     }
 
     fn dup2(fd1: c_int, fd2: c_int) -> Result<c_int> {
         let r = redox_rt::sys::dup2(fd1 as usize, fd2 as usize);
         trace_log!("dup2({fd1}, {fd2}) = {:?}", r);
         Ok(r? as c_int)
-    }
-
-    fn dup3(fd1: c_int, fd2: c_int, flags: c_int) -> Result<c_int> {
-        // TODO: handle flags
-        if flags != 0 {
-            Err(Errno(EINVAL))
-        } else {
-            Ok(syscall::dup2(fd1 as usize, fd2 as usize, &[])? as c_int)
-        }
     }
 
     fn exit(status: c_int) -> ! {
@@ -976,10 +961,21 @@ impl Pal for Sys {
     }
 
     unsafe fn msync(addr: *mut c_void, len: usize, flags: c_int) -> Result<()> {
-        let Some(_len) = round_up_to_page_size(len) else {
-            return Err(Errno(ENOMEM));
-        };
-        Ok(())
+        todo_skip!(
+            0,
+            "msync({:p}, 0x{:x}, 0x{:x}): not implemented",
+            addr,
+            len,
+            flags
+        );
+        Err(Errno(ENOSYS))
+        /* TODO
+        syscall::msync(
+            addr as usize,
+            round_up_to_page_size(len),
+            flags
+        )?;
+        */
     }
 
     #[expect(unused_variables, reason = "Redox never swaps")]
@@ -1032,10 +1028,6 @@ impl Pal for Sys {
 
     fn openat(dirfd: c_int, path: CStr, oflag: c_int, mode: mode_t) -> Result<c_int> {
         let path = RedoxStr::new_from_c(path.to_cstr()).ok_or(Errno(EINVAL))?;
-
-        if path == "/dev/ntsync" || path == "ntsync:" {
-            return crate::header::sys_sync::ntsync_open();
-        }
 
         // POSIX states that umask should affect the following:
         //
@@ -1146,21 +1138,7 @@ impl Pal for Sys {
         os_specific: &mut OsSpecific,
     ) -> Result<crate::pthread::OsTid> {
         let _guard = CLONE_LOCK.read();
-        let new_tcb = unsafe { &mut *(*stack.add(3) as *mut crate::ld_so::tcb::Tcb) };
-        let new_stack_base = new_tcb.pthread.stack_base;
-        let new_stack_size = new_tcb.pthread.stack_size;
-        let new_tls = new_tcb.generic.tls_end;
-        let new_dtv = new_tcb.dtv_ptr;
-        let new_dtv_len = new_tcb.dtv_len;
-
-        let res = clone::rlct_clone_impl(
-            stack,
-            new_stack_base.cast(),
-            new_stack_size,
-            new_tls.cast(),
-            new_dtv.cast(),
-            new_dtv_len,
-        );
+        let res = unsafe { redox_rt::thread::rlct_clone_impl(stack, os_specific) };
 
         res.map(|thread_fd| crate::pthread::OsTid { thread_fd })
             .map_err(|error| Errno(error.errno))
@@ -1178,7 +1156,7 @@ impl Pal for Sys {
 
     fn read(fd: c_int, buf: &mut [u8]) -> Result<usize> {
         let fd = usize::try_from(fd).map_err(|_| Errno(EBADF))?;
-        Ok(syscall::read(fd, buf)?)
+        Ok(redox_rt::sys::posix_read(fd, buf)?)
     }
 
     fn pread(fd: c_int, buf: &mut [u8], offset: off_t) -> Result<usize> {
@@ -1251,15 +1229,10 @@ impl Pal for Sys {
             return Err(Errno(EOPNOTSUPP));
         }
 
-        let new_path = new_path.to_str().map_err(|_| Errno(EINVAL))?;
-        let target = openat2_path(new_dir, new_path, 0)?;
-        if flags & RENAME_NOREPLACE != 0 {
-            if let Ok(fd) =
-                libredox::open(&target, fcntl::O_PATH | fcntl::O_CLOEXEC, 0).map(FdGuard::new)
-            {
-                return Err(Errno(EEXIST));
-            }
-        }
+        let oldpath = RedoxStr::new_from_c(old_path.to_cstr()).ok_or(Error::new(EINVAL))?;
+        let newpath = RedoxStr::new_from_c(new_path.to_cstr()).ok_or(Error::new(EINVAL))?;
+        let (old_dfd, old_target) = path::resolve_open_to_dir(old_dir, &oldpath)?;
+        let (new_dfd, new_target) = path::resolve_open_to_dir(new_dir, &newpath)?;
 
         let r = redox_rt::sys::frenameat(
             old_dfd.as_raw_fd(),
@@ -1977,7 +1950,7 @@ impl Pal for Sys {
 
     fn write(fd: c_int, buf: &[u8]) -> Result<usize> {
         let fd = usize::try_from(fd).map_err(|_| Errno(EBADFD))?;
-        Ok(syscall::write(fd, buf)?)
+        Ok(redox_rt::sys::posix_write(fd, buf)?)
     }
     fn pwrite(fd: c_int, buf: &[u8], offset: off_t) -> Result<usize> {
         unsafe {
@@ -2007,6 +1980,41 @@ impl Pal for Sys {
     }
 
     unsafe fn exit_thread(stack_base: *mut (), stack_size: usize) -> ! {
-        redox_rt::thread::exit_this_thread()
+        unsafe { redox_rt::thread::exit_this_thread(stack_base, stack_size) }
+    }
+}
+
+impl Sys {
+    #[expect(unused_variables, reason = "unfinished implementation")]
+    fn relative_to_absolute_foffset(
+        fd: usize,
+        whence: c_short,
+        start: off_t,
+        len: off_t,
+    ) -> Result<(off_t, off_t)> {
+        // let file_off = Self::lseek(fd, 0, SEEK_SET)?;
+        match i32::from(whence) {
+            SEEK_SET => {
+                let (start, len) = if len < 0 {
+                    (start + len, -len)
+                } else {
+                    (start, len)
+                };
+
+                if start < 0 {
+                    return Err(Errno(EINVAL));
+                }
+
+                assert!(len >= 0);
+                Ok((start, len))
+            }
+            // FIXME: andypython: SEEK_CUR, SEEK_END
+            _ => {
+                log::warn!(
+                    "Sys::relative_to_absolute_foffset: whence={whence} not yet implemented"
+                );
+                Ok((0, 0))
+            }
+        }
     }
 }

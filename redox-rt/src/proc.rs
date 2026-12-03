@@ -1,33 +1,13 @@
-use core::{
-    cell::SyncUnsafeCell,
-    fmt::Debug,
-    mem::{size_of, MaybeUninit},
-};
+use core::{cell::SyncUnsafeCell, cmp, fmt::Debug, ops::Range};
 
 use crate::{
+    DYNAMIC_PROC_INFO, RtTcb, StaticProcInfo,
     arch::*,
-    auxv_constants::*,
     auxv_defs::*,
-    c_rt,
-    protocol::{ProcCall, ThreadCall},
     read_proc_meta,
-    sys::{proc_call, thread_call},
-    RtTcb, StaticProcInfo, DYNAMIC_PROC_INFO,
+    sys::{fstat, open, sys_call, sys_call_wo},
 };
-use crate::auxv_constants::{
-    AT_REDOX_INITIAL_CWD_PTR, AT_REDOX_INITIAL_CWD_LEN,
-    AT_REDOX_INHERITED_SIGIGNMASK, AT_REDOX_INHERITED_SIGPROCMASK,
-    AT_REDOX_INITIAL_DEFAULT_SCHEME_PTR, AT_REDOX_INITIAL_DEFAULT_SCHEME_LEN,
-    AT_REDOX_UMASK, AT_REDOX_PROC_FD, AT_REDOX_THR_FD,
-};
-#[cfg(target_pointer_width = "32")]
-use crate::auxv_constants::{
-    AT_REDOX_INHERITED_SIGIGNMASK_HI, AT_REDOX_INHERITED_SIGPROCMASK_HI,
-};
-
-use syscall::{flag::*, number::*};
-
-use crate::signal::PosixStackt;
+use redox_protocols::protocol::{O_CLOEXEC, ProcCall, ThreadCall};
 
 use alloc::{boxed::Box, vec};
 
@@ -36,63 +16,20 @@ use goblin::elf::header::ET_DYN;
 #[cfg(target_pointer_width = "32")]
 use goblin::elf32::{
     header::Header,
-    program_header::program_header32::{ProgramHeader, PF_R, PF_W, PF_X, PT_INTERP, PT_LOAD},
+    program_header::program_header32::{PF_R, PF_W, PF_X, PT_INTERP, PT_LOAD, ProgramHeader},
 };
 #[cfg(target_pointer_width = "64")]
 use goblin::elf64::{
     header::Header,
-    program_header::program_header64::{ProgramHeader, PF_R, PF_W, PF_X, PT_INTERP, PT_LOAD},
+    program_header::program_header64::{PF_R, PF_W, PF_X, PT_INTERP, PT_LOAD, ProgramHeader},
 };
 
 use syscall::{
+    CallFlags, GrantDesc, GrantFlags, MAP_FIXED_NOREPLACE, MAP_SHARED, Map, PAGE_SIZE, PROT_EXEC,
+    PROT_READ, PROT_WRITE, SetSighandlerData,
     error::*,
     flag::{MapFlags, SEEK_SET},
-    CallFlags, GrantDesc, GrantFlags, Map, SetSighandlerData, MAP_FIXED_NOREPLACE, MAP_SHARED,
-    PAGE_SIZE, PROT_EXEC, PROT_READ, PROT_WRITE,
 };
-
-use crate::arch::deactivate_tcb;
-
-#[no_mangle]
-pub unsafe extern "C" fn __relibc_internal_fork_wrapper(_arg: usize) -> usize {
-    usize::MAX
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn __relibc_internal_fork_ret(
-    _initial_stack: *mut PosixStackt,
-    _prev_sigmask: u64,
-    _ret_ptr: *mut usize,
-) {
-    if !_ret_ptr.is_null() {
-        _ret_ptr.write(usize::MAX);
-    }
-}
-
-pub fn exit(status: u8) -> ! {
-    exit_impl(Some(status as u64));
-}
-pub fn abort() -> ! {
-    exit_impl(None);
-}
-
-fn exit_impl(value: Option<u64>) -> ! {
-    let proc_info = crate::static_proc_info();
-
-    if proc_info.has_proc_fd {
-        let proc_fd = unsafe { proc_info.proc_fd.assume_init_ref() };
-        let _ = proc_call(
-            proc_fd.as_raw_fd(),
-            &mut [],
-            CallFlags::empty(),
-            &[ProcCall::Exit as u64, value.unwrap_or(128 + 6)],
-        );
-    }
-
-    loop {
-        let _ = unsafe { syscall::syscall1(1, value.unwrap_or(0) as usize) };
-    }
-}
 
 pub enum FexecResult {
     Interp {
@@ -352,16 +289,9 @@ pub fn fexec_impl(
         let new_page_no = sp / PAGE_SIZE;
         let new_page_off = sp % PAGE_SIZE;
 
-        let page = if let Some(ref mut page) = stack_page {
-            if old_page_no == new_page_no {
-                Some(page)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let page = if let Some(page) = page {
+        let page = if let Some(ref mut page) = stack_page
+            && old_page_no == new_page_no
+        {
             page
         } else if let Some(ref mut stack_page) = stack_page {
             stack_page.remap(new_page_no * PAGE_SIZE, PROT_READ | PROT_WRITE)?;
@@ -766,7 +696,7 @@ impl<'a> MmapGuard<'a> {
                     offset,
                     size: self.size,
                     flags,
-                    address: 0, // let kernel decide
+                    address: self.base,
                 },
             )?
         };
@@ -1073,12 +1003,14 @@ pub fn fork_inner(initial_rsp: *mut usize, args: &ForkArgs) -> Result<usize> {
             new_filetable_fd = cur_filetable_fd.dup_into_upper(b"copy")?;
 
             // This must be done before the address space is copied.
-            unsafe {
-                let proc_fd = new_proc_fd.as_ref().map_or(usize::MAX, |p| p.as_raw_fd());
-                //let _ = syscall::write(1, alloc::format!("CUR{cur_filetable_fd}PROC{new_proc_fd}THR{new_thr_fd}\n").as_bytes());
-                initial_rsp.write(cur_filetable_fd.as_raw_fd());
-                initial_rsp.add(1).write(proc_fd);
-                initial_rsp.add(2).write(new_thr_fd.as_raw_fd());
+            let proc_fd = new_proc_fd.as_ref().map_or(usize::MAX, |p| p.as_raw_fd());
+            //let _ = syscall::write(1, alloc::format!("FDTBL{}PROC{}THR{}\n", *cur_filetable_fd, proc_fd, *new_thr_fd).as_bytes());
+
+            ForkScratchpad {
+                cur_filetable_fd: cur_filetable_fd.as_raw_fd(),
+                new_filetable_fd: new_filetable_fd.as_raw_fd(),
+                new_proc_fd: proc_fd,
+                new_thr_fd: new_thr_fd.as_raw_fd(),
             }
         };
         #[cfg(any(
