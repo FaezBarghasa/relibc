@@ -1,15 +1,11 @@
 //! `stdlib.h` implementation.
 //!
-//! This module implements the standard `stdlib.h` interface, providing general purpose functions
-//! including dynamic memory management, random number generation, communication with the environment,
-//! integer arithmetics, searching, sorting and converting.
-//!
 //! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/stdlib.h.html>.
 
 use core::{convert::TryFrom, intrinsics, iter, mem, ptr, slice};
 use rand::{
+    RngExt, SeedableRng,
     distr::{Alphanumeric, Distribution, Uniform},
-    Rng, SeedableRng,
 };
 use rand_jitter::JitterRng;
 use rand_xorshift::XorShiftRng;
@@ -24,19 +20,22 @@ use crate::{
         errno::{self, *},
         fcntl::{O_ACCMODE, O_CLOEXEC, O_CREAT, O_EXCL, O_PATH, O_RDWR, open},
         limits,
-        stdio::{flush_io_streams, snprintf},
-        string::*,
-        sys_ioctl::*,
+        stdio::flush_io_streams,
+        stdlib::sort::{QsortContext, QsortRContext},
+        string::{strlen, strncmp},
+        sys_ioctl::{TIOCGPTN, TIOCSPTLCK, ioctl},
         time::constants::CLOCK_MONOTONIC,
-        unistd::{self, sysconf, _SC_PAGESIZE},
+        unistd::{self, _SC_PAGESIZE, sysconf},
         wchar::*,
     },
     ld_so,
     out::Out,
     platform::{
-        self,
-        types::{wchar_t, *},
-        Pal, Sys,
+        self, Pal, Sys,
+        types::{
+            c_char, c_double, c_float, c_int, c_long, c_longlong, c_uint, c_ulong, c_ulonglong,
+            c_ushort, c_void, size_t, ssize_t, uintptr_t, wchar_t,
+        },
     },
     raw_cell::RawCell,
     sync::Once,
@@ -117,14 +116,7 @@ pub unsafe extern "C" fn a64l(s: *const c_char) -> c_long {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn abort() -> ! {
     log::error!("Abort");
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        core::arch::asm!("ud2", options(noreturn));
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    loop {
-        core::hint::spin_loop();
-    }
+    intrinsics::abort();
 }
 
 #[cfg(not(target_pointer_width = "64"))]
@@ -334,54 +326,7 @@ pub extern "C" fn ecvt(
     decpt: *mut c_int,
     sign: *mut c_int,
 ) -> *mut c_char {
-    static mut ECVT_BUF: [c_char; 64] = [0; 64];
-    let sign_val = if value < 0.0 { 1 } else { 0 };
-    let abs_val = value.abs();
-
-    let precision = if ndigit > 1 { ndigit as usize - 1 } else { 0 };
-    let s = alloc::format!("{:.1$e}", abs_val, precision);
-
-    if s.starts_with("nan") || s.starts_with("inf") {
-        unsafe {
-            *sign = 0;
-            *decpt = 0;
-            let bytes = s.as_bytes();
-            for i in 0..core::cmp::min(bytes.len(), 63) {
-                ECVT_BUF[i] = bytes[i] as c_char;
-            }
-            ECVT_BUF[core::cmp::min(bytes.len(), 63)] = 0;
-            return ECVT_BUF.as_mut_ptr();
-        }
-    }
-
-    let mut parts = s.split('e');
-    let mantissa = parts.next().unwrap_or("0");
-    let exponent = parts.next().unwrap_or("+00").parse::<i32>().unwrap_or(0);
-
-    let mut digits = alloc::string::String::new();
-    for c in mantissa.chars() {
-        if c.is_ascii_digit() {
-            digits.push(c);
-        }
-    }
-
-    let nd = ndigit as usize;
-    if digits.len() < nd {
-        digits.push_str(&"0".repeat(nd - digits.len()));
-    } else if digits.len() > nd {
-        digits.truncate(nd);
-    }
-
-    unsafe {
-        *sign = sign_val;
-        *decpt = exponent + 1;
-        let bytes = digits.as_bytes();
-        for i in 0..core::cmp::min(bytes.len(), 63) {
-            ECVT_BUF[i] = bytes[i] as c_char;
-        }
-        ECVT_BUF[core::cmp::min(bytes.len(), 63)] = 0;
-        ECVT_BUF.as_mut_ptr()
-    }
+    unimplemented!();
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/drand48.html>.
@@ -449,48 +394,7 @@ pub extern "C" fn fcvt(
     decpt: *mut c_int,
     sign: *mut c_int,
 ) -> *mut c_char {
-    static mut FCVT_BUF: [c_char; 64] = [0; 64];
-    let sign_val = if value < 0.0 { 1 } else { 0 };
-    let abs_val = value.abs();
-
-    let precision = if ndigit > 0 { ndigit as usize } else { 0 };
-    let s = alloc::format!("{:.1$}", abs_val, precision);
-
-    if s.starts_with("nan") || s.starts_with("inf") {
-        unsafe {
-            *sign = 0;
-            *decpt = 0;
-            let bytes = s.as_bytes();
-            for i in 0..core::cmp::min(bytes.len(), 63) {
-                FCVT_BUF[i] = bytes[i] as c_char;
-            }
-            FCVT_BUF[core::cmp::min(bytes.len(), 63)] = 0;
-            return FCVT_BUF.as_mut_ptr();
-        }
-    }
-
-    let mut digits = alloc::string::String::new();
-    let mut dot_pos = None;
-    for c in s.chars() {
-        if c == '.' {
-            dot_pos = Some(digits.len());
-        } else if c.is_ascii_digit() {
-            digits.push(c);
-        }
-    }
-
-    let dp = dot_pos.unwrap_or(digits.len()) as c_int;
-
-    unsafe {
-        *sign = sign_val;
-        *decpt = dp;
-        let bytes = digits.as_bytes();
-        for i in 0..core::cmp::min(bytes.len(), 63) {
-            FCVT_BUF[i] = bytes[i] as c_char;
-        }
-        FCVT_BUF[core::cmp::min(bytes.len(), 63)] = 0;
-        FCVT_BUF.as_mut_ptr()
-    }
+    unimplemented!();
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/free.html>.
@@ -508,11 +412,7 @@ pub unsafe extern "C" fn free(ptr: *mut c_void) {
 // #[unsafe(no_mangle)]
 #[expect(unused_variables, reason = "function not yet implemented")]
 pub extern "C" fn gcvt(value: c_double, ndigit: c_int, buf: *mut c_char) -> *mut c_char {
-    let fmt = c"%.*g";
-    unsafe {
-        snprintf(buf, 64, fmt.as_ptr(), ndigit, value);
-    }
-    buf
+    unimplemented!();
 }
 
 unsafe fn find_env(search: *const c_char) -> Option<(usize, *mut c_char)> {
@@ -834,8 +734,8 @@ pub unsafe extern "C" fn memalign(alignment: size_t, size: size_t) -> *mut c_voi
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mblen(s: *const c_char, n: size_t) -> c_int {
     let mut wc: wchar_t = 0;
-    let mut state: mbstate_t = unsafe { core::mem::zeroed() };
-    let result: usize = mbrtowc(&mut wc, s, n, &mut state);
+    let mut state: mbstate_t = mbstate_t {};
+    let result: usize = unsafe { mbrtowc(&raw mut wc, s, n, &raw mut state) };
 
     if result == (-1isize).cast_unsigned() {
         return -1;
@@ -850,15 +750,15 @@ pub unsafe extern "C" fn mblen(s: *const c_char, n: size_t) -> c_int {
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/mbstowcs.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mbstowcs(pwcs: *mut wchar_t, mut s: *const c_char, n: size_t) -> size_t {
-    let mut state: mbstate_t = unsafe { core::mem::zeroed() };
-    mbsrtowcs(pwcs, &mut s, n, &mut state)
+    let mut state: mbstate_t = mbstate_t {};
+    unsafe { mbsrtowcs(pwcs, &raw mut s, n, &raw mut state) }
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/mbtowc.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mbtowc(pwc: *mut wchar_t, s: *const c_char, n: size_t) -> c_int {
-    let mut state: mbstate_t = unsafe { core::mem::zeroed() };
-    mbrtowc(pwc, s, n, &mut state) as c_int
+    let mut state: mbstate_t = mbstate_t {};
+    (unsafe { mbrtowc(pwc, s, n, &raw mut state) }) as c_int
 }
 
 fn inner_mktemp<T, F>(name: *mut c_char, suffix_len: c_int, mut attempt: F) -> Option<T>
@@ -884,7 +784,7 @@ where
 
     for _ in 0..100 {
         let char_iter = iter::repeat(())
-            .map(|()| rand::RngExt::sample(&mut rng, Alphanumeric))
+            .map(|()| rng.sample(Alphanumeric))
             .take(6)
             .enumerate();
         unsafe {
@@ -947,11 +847,7 @@ pub unsafe extern "C" fn mkostemps(
         let name = unsafe { CStr::from_ptr(name) };
         let fd = Sys::open(name, flags, 0o600).or_minus_one_errno();
 
-        if fd >= 0 {
-            Some(fd)
-        } else {
-            None
-        }
+        if fd >= 0 { Some(fd) } else { None }
     })
     .unwrap_or(-1)
 }
@@ -1033,14 +929,10 @@ pub unsafe extern "C" fn posix_memalign(
 ) -> c_int {
     const VOID_PTR_SIZE: usize = mem::size_of::<*mut c_void>();
 
-    if alignment % VOID_PTR_SIZE == 0 && alignment.is_power_of_two() {
-        let ptr = platform::alloc_align(size, alignment);
-        *memptr = ptr;
-        if ptr.is_null() {
-            ENOMEM
-        } else {
-            0
-        }
+    if alignment.is_multiple_of(VOID_PTR_SIZE) && alignment.is_power_of_two() {
+        let ptr = unsafe { platform::alloc_align(size, alignment) };
+        unsafe { *memptr = ptr };
+        if ptr.is_null() { ENOMEM } else { 0 }
     } else {
         unsafe { *memptr = ptr::null_mut() };
         EINVAL
@@ -1191,12 +1083,13 @@ pub unsafe extern "C" fn qsort(
         if nel > 0 {
             // XXX: maybe try to do mergesort/timsort first and fallback to introsort if memory
             //      allocation fails?  not sure what is ideal
-            sort::introsort(base as *mut c_char, nel, width, |a, b| comp(a, b));
+            let mut ctx = QsortContext { comp };
+            unsafe { sort::introsort(base.cast::<c_char>(), nel, width, &mut ctx) };
         }
     }
 }
 
-/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/qsort.html>.
+/// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/qsort_r.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qsort_r(
     base: *mut c_void,
@@ -1205,10 +1098,9 @@ pub unsafe extern "C" fn qsort_r(
     compar: Option<extern "C" fn(*const c_void, *const c_void, *mut c_void) -> c_int>,
     arg: *mut c_void,
 ) {
-    if let Some(comp) = compar {
-        if nel > 0 {
-            sort::introsort(base as *mut c_char, nel, width, |a, b| comp(a, b, arg));
-        }
+    if let (Some(comp), true) = (compar, nel > 0) {
+        let mut ctx = QsortRContext { comp, arg };
+        unsafe { sort::introsort(base.cast::<c_char>(), nel, width, &mut ctx) };
     }
 }
 
@@ -1362,13 +1254,10 @@ pub unsafe extern "C" fn realpath(pathname: *const c_char, resolved: *mut c_char
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/getenv.html>.
-#[unsafe(no_mangle)]
+// #[unsafe(no_mangle)]
+#[expect(unused_variables, reason = "function not yet implemented")]
 pub unsafe extern "C" fn secure_getenv(name: *const c_char) -> *mut c_char {
-    let secure = crate::header::sys_auxv::getauxval(crate::platform::auxv_defs::AT_SECURE as _);
-    if secure != 0 {
-        return ptr::null_mut();
-    }
-    getenv(name)
+    unimplemented!();
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/drand48.html>.
@@ -1466,8 +1355,9 @@ pub unsafe extern "C" fn setenv(
 /// Specifications Issue 8.
 #[deprecated]
 // #[unsafe(no_mangle)]
-pub unsafe extern "C" fn setkey(_key: *const c_char) {
-    platform::ERRNO.set(ENOSYS);
+#[expect(unused_variables, reason = "function not yet implemented")]
+pub unsafe extern "C" fn setkey(key: *const c_char) {
+    unimplemented!();
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/initstate.html>.
@@ -1799,8 +1689,7 @@ pub unsafe extern "C" fn system(command: *const c_char) -> c_int {
 #[deprecated]
 // #[unsafe(no_mangle)]
 pub extern "C" fn ttyslot() -> c_int {
-    platform::ERRNO.set(ENOSYS);
-    -1
+    unimplemented!();
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/unlockpt.html>.
@@ -1889,15 +1778,15 @@ pub unsafe extern "C" fn valloc(size: size_t) -> *mut c_void {
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wcstombs.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wcstombs(s: *mut c_char, mut pwcs: *const wchar_t, n: size_t) -> size_t {
-    let mut state: mbstate_t = unsafe { core::mem::zeroed() };
-    wcsrtombs(s, &mut pwcs, n, &mut state)
+    let mut state: mbstate_t = mbstate_t {};
+    unsafe { wcsrtombs(s, &raw mut pwcs, n, &raw mut state) }
 }
 
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wctomb.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wctomb(s: *mut c_char, wc: wchar_t) -> c_int {
-    let mut state: mbstate_t = unsafe { core::mem::zeroed() };
-    let result: usize = wcrtomb(s, wc, &mut state);
+    let mut state: mbstate_t = mbstate_t {};
+    let result: usize = unsafe { wcrtomb(s, wc, &raw mut state) };
 
     if result == (-1isize).cast_unsigned() {
         return -1;

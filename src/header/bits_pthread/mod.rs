@@ -43,11 +43,13 @@ pub union pthread_barrierattr_t {
     __relibc_internal_size: [c_uchar; 4],
     __relibc_internal_align: c_int,
 }
+/// Used to identify a mutex attribute object.
 #[repr(C)]
 pub union pthread_mutexattr_t {
     __relibc_internal_size: [c_uchar; 20],
     __relibc_internal_align: c_int,
 }
+/// Used to identify a condition attribute object.
 #[repr(C)]
 pub union pthread_condattr_t {
     __relibc_internal_size: [c_uchar; 8],
